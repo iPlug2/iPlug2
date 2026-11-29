@@ -122,7 +122,10 @@ void IPlugInstrument::OnIdle()
 
   // An MPE Configuration Message puts the synth in MPE mode, or takes it out of it, without the MPE parameter changing.
   // When that happens, set the parameter to the mode the synth is in, so that the button and the host show it.
-  const bool synthIsMPE = mDisplaySender.GetLastData().vals[0].mpe;
+  const IPlugInstrumentDisplayData displayData = mDisplaySender.GetLastData().vals[0];
+  const bool synthIsMPE = displayData.mpe;
+  mHasMPEZone[0] = displayData.lowerZoneChannels > 0;
+  mHasMPEZone[1] = displayData.upperZoneChannels > 0;
 
   if (synthIsMPE != mSynthWasMPE)
   {
@@ -190,6 +193,21 @@ void IPlugInstrument::OnParamChangeUI(int paramIdx, EParamSource source)
     }
   }
   #endif
+}
+
+void IPlugInstrument::SendMidiMsgFromDelegate(const IMidiMsg& msg)
+{
+  // In MPE mode each note has its own pitch bend, on its own member channel, which the MPE display shows. The pitch bend
+  // wheel is for the pitch bend of a whole zone, so it only gets the pitch bend of the zones' master channels.
+  if (msg.StatusMsg() == IMidiMsg::kPitchWheel && (mHasMPEZone[0] || mHasMPEZone[1]))
+  {
+    const bool isMasterChannel = (msg.Channel() == 0 && mHasMPEZone[0]) || (msg.Channel() == 15 && mHasMPEZone[1]);
+
+    if (!isMasterChannel)
+      return;
+  }
+
+  iplug::Plugin::SendMidiMsgFromDelegate(msg);
 }
 
 bool IPlugInstrument::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)

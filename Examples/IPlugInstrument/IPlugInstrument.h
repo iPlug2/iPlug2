@@ -58,6 +58,7 @@ public:
   void OnParamChangeUI(int paramIdx, EParamSource source) override;
   void OnIdle() override;
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
+  void SendMidiMsgFromDelegate(const IMidiMsg& msg) override;
 
 private:
   IPlugInstrumentDSP<sample> mDSP {16, 8}; // 16 voices, and 8 more that only play the notes of the MPE upper zone
@@ -66,5 +67,6 @@ private:
   IPlugInstrumentDisplaySender mDisplaySender;
   int mSamplesSinceDisplayUpdate = 0;
   bool mSynthWasMPE = false;
+  bool mHasMPEZone[2] = {}; // whether the synth has an MPE lower zone, and an upper zone
 #endif
 };
