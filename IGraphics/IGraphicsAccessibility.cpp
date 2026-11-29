@@ -41,6 +41,8 @@ accesskit_role ToAccessKitRole(EAccessibleRole role)
     case EAccessibleRole::Meter:        return ACCESSKIT_ROLE_METER;
     case EAccessibleRole::Image:        return ACCESSKIT_ROLE_IMAGE;
     case EAccessibleRole::TextInput:    return ACCESSKIT_ROLE_TEXT_INPUT;
+    case EAccessibleRole::Menu:         return ACCESSKIT_ROLE_MENU;
+    case EAccessibleRole::MenuItem:     return ACCESSKIT_ROLE_MENU_ITEM;
     default:                            return ACCESSKIT_ROLE_GENERIC_CONTAINER;
   }
 }
@@ -78,7 +80,7 @@ IControl* IGraphicsAccessibility::GetControlForNode(accesskit_node_id id, int& n
   for (auto& entry : mControlIds)
   {
     // The control may have been removed since the tree was last updated
-    if (entry.second == controlId && mGraphics.GetControlIdx(entry.first) >= 0)
+    if (entry.second == controlId && (mGraphics.GetControlIdx(entry.first) >= 0 || entry.first == mGraphics.GetPopupMenuControl()))
       return entry.first;
   }
 
@@ -109,9 +111,12 @@ void IGraphicsAccessibility::BuildSnapshot(std::vector<Node>& nodes, accesskit_n
   std::unordered_map<IControl*, uint32_t> controlIds;
   IAccessibleNodeList controlNodeList;
 
-  for (int i = 0; i < nControls; i++)
+  // N.B. a pop-up menu that is drawn by IGraphics is not in the control stack. While it is open it is modal
+  IControl* pPopupMenu = mGraphics.GetPopupMenuControl();
+
+  for (int i = 0; i < nControls + (pPopupMenu ? 1 : 0); i++)
   {
-    IControl* pControl = mGraphics.GetControl(i);
+    IControl* pControl = i < nControls ? mGraphics.GetControl(i) : pPopupMenu;
 
     // While a control is modal, only it and its children are exposed
     if (pControl->IsHidden() || !mGraphics.ControlIsInModalScope(pControl))
@@ -155,8 +160,12 @@ void IGraphicsAccessibility::BuildSnapshot(std::vector<Node>& nodes, accesskit_n
       node.info = controlNodeList[n];
       node.modal = n == 0 && pControl == pModal;
 
+      // Nodes after the first are children of the first, unless they name another node that came before them
       if (n > 0)
-        nodes[firstNode].children.push_back(node.id);
+      {
+        const int parent = controlNodeList[n].parent;
+        nodes[firstNode + (parent > 0 && parent < n ? parent : 0)].children.push_back(node.id);
+      }
 
       if (pControl == pFocus && n == focusNodeIdx)
         focus = node.id;
@@ -172,7 +181,12 @@ accesskit_node* IGraphicsAccessibility::MakeNode(const Node& node) const
   const IAccessibleNode& info = node.info;
   const bool isRoot = node.id == kRootId;
 
-  accesskit_node* pNode = accesskit_node_new(isRoot ? ACCESSKIT_ROLE_WINDOW : ToAccessKitRole(info.role));
+  accesskit_role role = isRoot ? ACCESSKIT_ROLE_WINDOW : ToAccessKitRole(info.role);
+
+  if (info.role == EAccessibleRole::MenuItem && info.toggled >= 0)
+    role = ACCESSKIT_ROLE_MENU_ITEM_CHECK_BOX;
+
+  accesskit_node* pNode = accesskit_node_new(role);
 
   accesskit_node_set_bounds(pNode, accesskit_rect { info.bounds.L, info.bounds.T, info.bounds.R, info.bounds.B });
 
@@ -237,6 +251,7 @@ accesskit_node* IGraphicsAccessibility::MakeNode(const Node& node) const
       case EAccessibleRole::ComboBox:
       case EAccessibleRole::RadioButton:
       case EAccessibleRole::Tab:
+      case EAccessibleRole::MenuItem:
         accesskit_node_add_action(pNode, ACCESSKIT_ACTION_CLICK);
         break;
       case EAccessibleRole::Slider:
@@ -355,7 +370,9 @@ void IGraphicsAccessibility::ProcessActions()
     switch (action.action)
     {
       case ACCESSKIT_ACTION_FOCUS:
-        mGraphics.SetKeyboardFocus(pControl, nodeIdx);
+        // A control that keeps track of the focus within itself, such as a menu, handles this
+        if (!pControl->OnAccessibleAction(EAccessibleAction::Focus, nodeIdx))
+          mGraphics.SetKeyboardFocus(pControl, nodeIdx);
         break;
       case ACCESSKIT_ACTION_CLICK:
         pControl->OnAccessibleAction(EAccessibleAction::Click, nodeIdx);

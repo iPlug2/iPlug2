@@ -26,7 +26,7 @@ The libraries are built from [iPlug2's fork of accesskit-c](https://github.com/i
 
 ## What you get
 
-- The base controls report a role, label and value: knobs and sliders are sliders, `ISwitchControlBase` is a checkbox or a pop-up button, `IButtonControlBase` is a button, tab/radio switches are radio groups, text controls are labels, and multi-sliders, range sliders and XY pads are groups of sliders.
+- The base controls report a role, label and value: knobs and sliders are sliders, `ISwitchControlBase` is a checkbox or a pop-up button, `IButtonControlBase` is a button, tab/radio switches are radio groups, text controls are labels, the pop-up menu drawn by IGraphics is a menu of menu items (with nested sub-menus), and multi-sliders, range sliders and XY pads are groups of sliders.
 - Assistive technology can press, increment, decrement, set the value of, and focus controls.
 - Labels come from `SetAccessibleLabel()`, then the IVControl label, then the name of the linked parameter, then the tooltip. Values use the parameter's display text.
 - Nothing is built until assistive technology actually asks for the tree.
@@ -43,6 +43,20 @@ Enabled by default when `IGRAPHICS_ACCESSKIT` is defined, otherwise off. Use `IG
 | Home / End | Set a slider to its minimum / maximum |
 | Space / Return | Press a button, toggle a switch, open a menu |
 | Escape | Clear the focus |
+
+A pop-up menu that is drawn by IGraphics (`AttachPopupMenuControl()`) can always be used with the keyboard, whether or not keyboard navigation is enabled:
+
+| Key | Action in an open menu |
+|---|---|
+| Up / Down | Move to the previous / next item |
+| Home / End | Move to the first / last item |
+| Right, Space, Return | Open the sub-menu of the item |
+| Left | Close the sub-menu |
+| Space / Return | Choose the item |
+| Escape | Close the sub-menu, or dismiss the menu |
+| Typing | Move to the item that starts with what was typed |
+
+While the menu is open it is modal and has the keyboard focus, which goes back to where it was when the menu closes.
 
 Keys that aren't used for navigation still reach the control under the mouse and the function set with `SetKeyHandlerFunc()`, as before. `SetFocusRingColor()` changes the colour of the focus ring.
 
@@ -108,6 +122,6 @@ void MyDialog::Dismiss()
 ## Limitations
 
 - visionOS and Web are not supported yet.
-- The contents of `IPopupMenuControl` and `ITextEntryControl` (the menus and text entries drawn by IGraphics) are not exposed. Platform menus and text entries are.
+- The contents of `ITextEntryControl` (the text entry drawn by IGraphics) are not exposed. Platform text entries are. Menus are exposed whether they are platform menus or drawn by IGraphics (`IPopupMenuControl`).
 - Meters are exposed without a value, and `IVKeyboardControl` is not exposed.
 - Whether the Tab and arrow keys reach a plug-in's UI depends on the host.
