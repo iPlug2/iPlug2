@@ -709,6 +709,23 @@ TEST_CASE("MidiSynth: a note starts with the pitch bend, pressure and timbre of 
     REQUIRE(rig.Voice(0).Timbre() == Approx(1.));
   }
 
+  SECTION("a second note with the same key and channel leaves the first one's values alone")
+  {
+    Rig rig(2);
+    rig.NoteOn(60, 127, 0, 3);
+    rig.PolyPressure(60, 127, 3);
+    rig.Render(64);
+    GateVoice* pFirst = rig.VoiceForKey(60);
+    REQUIRE(pFirst->Pressure() == Approx(1.));
+
+    rig.NoteOn(60, 127, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.NumBusy() == 2);
+    GateVoice* pSecond = &rig.Voice(0) == pFirst ? &rig.Voice(1) : &rig.Voice(0);
+    REQUIRE(pFirst->Pressure() == Approx(1.));
+    REQUIRE(pSecond->Pressure() == 0.);
+  }
+
   SECTION("MPE mode: messages sent before the note on")
   {
     Rig rig(2);

@@ -297,7 +297,7 @@ void MidiSynth::AddNoteOnExpressionEvents(const VoiceInputEvent& noteOn)
     timbre += masterState.timbre;
   }
 
-  // sent after the note on, so they are addressed to the voice, or voices, that the note was given
+  // immediate events go to the voice, or voices, that the note on before them was given
   VoiceInputEvent event{};
   event.mAddress = noteOn.mAddress;
   event.mSampleOffset = noteOn.mSampleOffset;
