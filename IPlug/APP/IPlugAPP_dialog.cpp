@@ -111,55 +111,79 @@ void IPlugAPPHost::PopulateSampleRateList(HWND hwndDlg, RtAudio::DeviceInfo* inp
   str.SetFormatted(32, "%i", mState.mAudioSR);
 
   LRESULT sridx = SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_SR, CB_FINDSTRINGEXACT, -1, (LPARAM) str.Get());
+
+  // The current rate may not be available on a new driver/device. Pick one that is, so the
+  // menu isn't blank and the state matches what's shown
+  if (sridx == CB_ERR && !matchedSRs.empty())
+  {
+    sridx = 0;
+
+    for (int k = 0; k < matchedSRs.size(); k++)
+    {
+      if (matchedSRs[k] == 48000 || (matchedSRs[k] == 44100 && matchedSRs[sridx] != 48000))
+        sridx = k;
+    }
+
+    mState.mAudioSR = matchedSRs[sridx];
+  }
+
   SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_SR, CB_SETCURSEL, sridx, 0);
+}
+
+// The plug-in's channels map to a contiguous block of device channels starting at chanL.
+// Fills the first-channel menu with every valid start, shows the derived second channel in the
+// (disabled) second menu, and makes chanL/chanR valid for the device
+static void PopulateChannelMenus(HWND hwndDlg, int idL, int idR, int nDeviceChans, int nPlugChans, uint32_t& chanL, uint32_t& chanR)
+{
+  WDL_String buf;
+
+  SendDlgItemMessage(hwndDlg, idL, CB_RESETCONTENT, 0, 0);
+  SendDlgItemMessage(hwndDlg, idR, CB_RESETCONTENT, 0, 0);
+
+  const int nUsed = std::min(nPlugChans, nDeviceChans); // device channels the stream opens
+  const int nStarts = nDeviceChans - nUsed + 1; // possible first channels
+
+  if (nDeviceChans <= 0 || nUsed <= 0)
+  {
+    EnableWindow(GetDlgItem(hwndDlg, idL), FALSE);
+    EnableWindow(GetDlgItem(hwndDlg, idR), FALSE);
+    return;
+  }
+
+  for (int i = 0; i < nStarts; i++)
+  {
+    buf.SetFormatted(20, "%i", i + 1);
+    SendDlgItemMessage(hwndDlg, idL, CB_ADDSTRING, 0, (LPARAM) buf.Get());
+  }
+
+  for (int i = 0; i < nDeviceChans; i++)
+  {
+    buf.SetFormatted(20, "%i", i + 1);
+    SendDlgItemMessage(hwndDlg, idR, CB_ADDSTRING, 0, (LPARAM) buf.Get());
+  }
+
+  if (chanL < 1 || chanL > static_cast<uint32_t>(nStarts))
+    chanL = 1;
+
+  chanR = nUsed > 1 ? chanL + 1 : chanL; // a mono device feeds both sides
+
+  SendDlgItemMessage(hwndDlg, idL, CB_SETCURSEL, chanL - 1, 0);
+  SendDlgItemMessage(hwndDlg, idR, CB_SETCURSEL, chanR - 1, 0);
+
+  EnableWindow(GetDlgItem(hwndDlg, idL), nStarts > 1);
+  EnableWindow(GetDlgItem(hwndDlg, idR), FALSE);
 }
 
 void IPlugAPPHost::PopulateAudioInputList(HWND hwndDlg, RtAudio::DeviceInfo* info)
 {
-  WDL_String buf;
-
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_L,CB_RESETCONTENT,0,0);
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_R,CB_RESETCONTENT,0,0);
-
-  int i;
-
-  for (i=0; i<info->inputChannels -1; i++)
-  {
-    buf.SetFormatted(20, "%i", i+1);
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_L,CB_ADDSTRING,0,(LPARAM)buf.Get());
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_R,CB_ADDSTRING,0,(LPARAM)buf.Get());
-  }
-
-  // TEMP
-  buf.SetFormatted(20, "%i", i+1);
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_R,CB_ADDSTRING,0,(LPARAM)buf.Get());
-
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_L,CB_SETCURSEL, mState.mAudioInChanL - 1, 0);
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_R,CB_SETCURSEL, mState.mAudioInChanR - 1, 0);
+  PopulateChannelMenus(hwndDlg, IDC_COMBO_AUDIO_IN_L, IDC_COMBO_AUDIO_IN_R, info->inputChannels,
+                       GetPlug()->MaxNChannels(ERoute::kInput), mState.mAudioInChanL, mState.mAudioInChanR);
 }
 
 void IPlugAPPHost::PopulateAudioOutputList(HWND hwndDlg, RtAudio::DeviceInfo* info)
 {
-  WDL_String buf;
-
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_L,CB_RESETCONTENT,0,0);
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_R,CB_RESETCONTENT,0,0);
-
-  int i;
-
-  for (i=0; i<info->outputChannels -1; i++)
-  {
-    buf.SetFormatted(20, "%i", i+1);
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_L,CB_ADDSTRING,0,(LPARAM)buf.Get());
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_R,CB_ADDSTRING,0,(LPARAM)buf.Get());
-  }
-
-  // TEMP
-  buf.SetFormatted(20, "%i", i+1);
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_R,CB_ADDSTRING,0,(LPARAM)buf.Get());
-
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_L,CB_SETCURSEL, mState.mAudioOutChanL - 1, 0);
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_R,CB_SETCURSEL, mState.mAudioOutChanR - 1, 0);
+  PopulateChannelMenus(hwndDlg, IDC_COMBO_AUDIO_OUT_L, IDC_COMBO_AUDIO_OUT_R, info->outputChannels,
+                       GetPlug()->MaxNChannels(ERoute::kOutput), mState.mAudioOutChanL, mState.mAudioOutChanR);
 }
 
 // This has to get called after any change to audio driver/in dev/out dev
@@ -201,9 +225,29 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
       outdevidx = i;
   }
 
+  // If the stored device isn't in the list, the first one is shown, so make the state match
+  if (mAudioInputDevIDs.size())
+    mState.mAudioInDev.Set(GetAudioDeviceName(mAudioInputDevIDs[indevidx]).c_str());
+
+  if (mAudioOutputDevIDs.size())
+    mState.mAudioOutDev.Set(GetAudioDeviceName(mAudioOutputDevIDs[outdevidx]).c_str());
+
+  bool inputIsOutputDevice = false;
+
 #ifdef OS_WIN
+  // ASIO uses one device for input and output (see TryToChangeAudio). The input menu used to
+  // be indexed with the output device's position in the output list, and the input channels were
+  // taken from a different device. Show the output device and use its input channels instead
   if (driverType == kDeviceASIO)
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_SETCURSEL, outdevidx, 0);
+  {
+    inputIsOutputDevice = true;
+    SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_RESETCONTENT, 0, 0);
+
+    if (mAudioOutputDevIDs.size())
+      SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_ADDSTRING, 0, (LPARAM) mState.mAudioOutDev.Get());
+
+    SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_SETCURSEL, 0, 0);
+  }
   else
 #endif
     SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_SETCURSEL, indevidx, 0);
@@ -213,7 +257,15 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
   RtAudio::DeviceInfo inputDevInfo;
   RtAudio::DeviceInfo outputDevInfo;
 
-  if (mAudioInputDevIDs.size())
+  if (inputIsOutputDevice)
+  {
+    if (mAudioOutputDevIDs.size())
+    {
+      inputDevInfo = mDAC->getDeviceInfo(mAudioOutputDevIDs[outdevidx]);
+      PopulateAudioInputList(hwndDlg, &inputDevInfo);
+    }
+  }
+  else if (mAudioInputDevIDs.size())
   {
     inputDevInfo = mDAC->getDeviceInfo(mAudioInputDevIDs[indevidx]);
     PopulateAudioInputList(hwndDlg, &inputDevInfo);
@@ -242,6 +294,10 @@ void IPlugAPPHost::PopulateAudioDialogs(HWND hwndDlg)
 //  }
 
 //  Populate buffer size combobox
+  // Clear it first: this is called again on every driver change, and the list kept growing.
+  // Picking an entry from the repeated part then indexed past the end of kBufferSizeOptions
+  SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_BUF_SIZE, CB_RESETCONTENT, 0, 0);
+
   for (int i = 0; i< kNumBufferSizeOptions; i++)
   {
     SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_BUF_SIZE,CB_ADDSTRING,0,(LPARAM)kBufferSizeOptions[i].c_str());
@@ -363,6 +419,12 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
     str.Set(tempString.c_str());
   };
   
+  // Switching driver type in the dialog closes the stream. If the user then switches back,
+  // the state equals the active state again but nothing is running, so check for that too
+  auto audioStopped = [&]() {
+    return !_this->mNoIO && !_this->IsScreenshotMode() && !(_this->mDAC && _this->mDAC->isStreamRunning());
+  };
+
   int v = 0;
   switch(uMsg)
   {
@@ -382,7 +444,7 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
       switch (LOWORD(wParam))
       {
         case IDOK:
-          if (mActiveState != mState)
+          if (mActiveState != mState || audioStopped())
             _this->TryToChangeAudio();
 
           EndDialog(hwndDlg, IDOK); // INI file will be changed see MainDialogProc
@@ -395,7 +457,8 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
 
           // if state has been changed reset to previous state, INI file won't be changed
           if (!_this->AudioSettingsInStateAreEqual(mState, mTempState)
-              || !_this->MIDISettingsInStateAreEqual(mState, mTempState))
+              || !_this->MIDISettingsInStateAreEqual(mState, mTempState)
+              || audioStopped())
           {
             mState = mTempState;
 
@@ -425,6 +488,8 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
                 mState.mAudioOutDev.Set(_this->GetAudioDeviceName(_this->mAudioOutputDevIDs[0]).c_str());
 
               // Reset IO
+              mState.mAudioInChanL = 1; // inputs too
+              mState.mAudioInChanR = 2;
               mState.mAudioOutChanL = 1;
               mState.mAudioOutChanR = 2;
 
@@ -461,40 +526,38 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
           }
           break;
 
+        // The second channel always follows the first (see PopulateChannelMenus), so its
+        // menu is disabled and only the first-channel menus change the state
         case IDC_COMBO_AUDIO_IN_L:
           if (HIWORD(wParam) == CBN_SELCHANGE)
           {
             mState.mAudioInChanL = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_L, CB_GETCURSEL, 0, 0) + 1;
-
-            //TEMP
-            mState.mAudioInChanR = mState.mAudioInChanL + 1;
-            SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_R,CB_SETCURSEL, mState.mAudioInChanR - 1, 0);
-            //
+            const bool stereo = _this->GetPlug()->MaxNChannels(ERoute::kInput) > 1 &&
+                                SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_R, CB_GETCOUNT, 0, 0) > (LRESULT) mState.mAudioInChanL;
+            mState.mAudioInChanR = stereo ? mState.mAudioInChanL + 1 : mState.mAudioInChanL;
+            SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_R, CB_SETCURSEL, mState.mAudioInChanR - 1, 0);
           }
           break;
 
         case IDC_COMBO_AUDIO_IN_R:
           if (HIWORD(wParam) == CBN_SELCHANGE)
-            SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_R,CB_SETCURSEL, mState.mAudioInChanR - 1, 0);  // TEMP
-                mState.mAudioInChanR = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_R, CB_GETCURSEL, 0, 0);
+            SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_R, CB_SETCURSEL, mState.mAudioInChanR - 1, 0);
           break;
 
         case IDC_COMBO_AUDIO_OUT_L:
           if (HIWORD(wParam) == CBN_SELCHANGE)
           {
             mState.mAudioOutChanL = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_L, CB_GETCURSEL, 0, 0) + 1;
-
-            //TEMP
-            mState.mAudioOutChanR = mState.mAudioOutChanL + 1;
-            SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_R,CB_SETCURSEL, mState.mAudioOutChanR - 1, 0);
-            //
+            const bool stereo = _this->GetPlug()->MaxNChannels(ERoute::kOutput) > 1 &&
+                                SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_R, CB_GETCOUNT, 0, 0) > (LRESULT) mState.mAudioOutChanL;
+            mState.mAudioOutChanR = stereo ? mState.mAudioOutChanL + 1 : mState.mAudioOutChanL;
+            SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_R, CB_SETCURSEL, mState.mAudioOutChanR - 1, 0);
           }
           break;
 
         case IDC_COMBO_AUDIO_OUT_R:
           if (HIWORD(wParam) == CBN_SELCHANGE)
-            SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_R,CB_SETCURSEL, mState.mAudioOutChanR - 1, 0);  // TEMP
-                mState.mAudioOutChanR = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_R, CB_GETCURSEL, 0, 0);
+            SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_R, CB_SETCURSEL, mState.mAudioOutChanR - 1, 0);
           break;
 
 //        case IDC_CB_MONO_INPUT:
@@ -508,14 +571,16 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
           if (HIWORD(wParam) == CBN_SELCHANGE)
           {
             int iovsidx = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_BUF_SIZE, CB_GETCURSEL, 0, 0);
-            mState.mBufferSize = atoi(kBufferSizeOptions[iovsidx].c_str());
+            if (iovsidx >= 0 && iovsidx < kNumBufferSizeOptions)
+              mState.mBufferSize = atoi(kBufferSizeOptions[iovsidx].c_str());
           }
           break;
         case IDC_COMBO_AUDIO_SR:
           if (HIWORD(wParam) == CBN_SELCHANGE)
           {
             int idx = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_SR, CB_GETCURSEL, 0, 0);
-            mState.mAudioSR = (uint32_t) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_SR, CB_GETITEMDATA, idx, 0);
+            if (idx != CB_ERR) // CB_GETITEMDATA would return CB_ERR, i.e. a sample rate of 0xFFFFFFFF
+              mState.mAudioSR = (uint32_t) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_SR, CB_GETITEMDATA, idx, 0);
           }
           break;
 
@@ -523,7 +588,7 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
           if (HIWORD(wParam) == BN_CLICKED)
           {
             #ifdef OS_WIN
-            if ( (_this->mState.mAudioDriverType == kDeviceASIO) && (_this->mDAC->isStreamRunning() == true)) // TODO: still not right
+            if ( (_this->mState.mAudioDriverType == kDeviceASIO) && _this->mDAC && (_this->mDAC->isStreamRunning() == true)) // TODO: still not right
               ASIOControlPanel();
             #elif defined OS_MAC
             if (SWELL_GetOSXVersion() >= 0x1200)
