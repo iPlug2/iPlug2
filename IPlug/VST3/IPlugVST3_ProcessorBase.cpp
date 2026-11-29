@@ -8,6 +8,8 @@
  ==============================================================================
  */
 
+#include <algorithm>
+
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/vstspeaker.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
