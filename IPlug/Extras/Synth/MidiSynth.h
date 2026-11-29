@@ -65,9 +65,30 @@ public:
     mVoicesAreActive = active;
   }
   
+  /** Enter MPE mode with a lower zone that uses all 15 member channels, as if an MPE Configuration Message had been received.
+   * Like such a message, this releases the notes that are sounding. Call it on the audio thread, or when audio is not being processed. */
   void InitBasicMPE()
   {
     SetMPEZones(0, 16);
+  }
+
+  /** Remove both MPE zones, which returns the synth to basic MIDI mode. This releases the notes that are sounding.
+   * Call it on the audio thread, or when audio is not being processed. */
+  void ExitMPE()
+  {
+    SetMPEZones(kMPELowerZoneMasterChannel, 0);
+    SetMPEZones(kMPEUpperZoneMasterChannel, 0);
+  }
+
+  /** @return \c true if the synth is in MPE mode, i.e. it has at least one MPE zone */
+  bool IsMPEMode() const { return mMPEMode; }
+
+  /** @param upperZone \c true for the upper zone, \c false for the lower zone
+   * @return The number of member channels in the zone, which is 0 if there is no such zone */
+  int NMPEMemberChannels(bool upperZone) const
+  {
+    const int totalChannels = upperZone ? mMPEUpperZoneChannels : mMPELowerZoneChannels;
+    return totalChannels ? totalChannels - 1 : 0;
   }
   
   /** Set the pitch bend range for non-MPE mode */

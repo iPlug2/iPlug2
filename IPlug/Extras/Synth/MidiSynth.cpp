@@ -354,6 +354,10 @@ void MidiSynth::SetMPEZones(int channel, int nChans)
   // totalChannels is never 1.
   int memberChannels = Clip(nChans, 0, 15);
   int totalChannels = memberChannels ? (memberChannels + 1) : 0;
+
+  // The zones decide which voices get the messages of a channel. Release the notes that are sounding, or a note whose
+  // channel changes zone would never get its note off.
+  mVoiceAllocator.SoftKillAllVoices();
   if(channel == 0)
   {
     mMPELowerZoneChannels = totalChannels;

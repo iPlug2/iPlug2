@@ -1398,6 +1398,84 @@ TEST_CASE("MidiSynth: MPE channels 0 and 15 are member channels when the other z
   }
 }
 
+TEST_CASE("MidiSynth: MPE mode and its zones can be set and read", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(2);
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 0);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  // all 15 member channels in the lower zone
+  rig.mSynth.InitBasicMPE();
+  REQUIRE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 15);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  rig.mSynth.ExitMPE();
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 0);
+
+  // the zones set by MPE Configuration Messages
+  rig.RPN(6, 7, 0);
+  rig.RPN(6, 5, 15);
+  rig.Render(64);
+  REQUIRE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 7);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 5);
+
+  // ExitMPE() removes both, and the pitch bend range is that of basic MIDI again
+  rig.mSynth.ExitMPE();
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  rig.NoteOn(60, 127, 0, 1);
+  rig.PitchWheel(-1., 1);
+  rig.Render(64);
+  REQUIRE(rig.VoiceForKey(60)->Bend() == Approx(-1.).margin(1e-6));
+}
+
+// A note's zone decides which voices get its note off. When the zones change, a held note is released, as otherwise
+// its note off could go to another zone and leave it sounding.
+TEST_CASE("MidiSynth: changing the MPE zones releases the notes that are sounding", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(1);
+  GateVoice upperVoice;
+  rig.mSynth.AddVoice(&upperVoice, 1);
+
+  rig.RPN(6, 7, 0);
+  rig.RPN(6, 7, 15);
+  rig.NoteOn(60, 127, 0, 1);
+  rig.NoteOn(64, 127, 0, 14);
+  rig.Render(64);
+  REQUIRE(rig.Voice(0).GetBusy());
+  REQUIRE(upperVoice.GetBusy());
+
+  SECTION("ExitMPE()")
+  {
+    rig.mSynth.ExitMPE();
+    rig.Render(64);
+    REQUIRE_FALSE(rig.Voice(0).GetBusy());
+    REQUIRE_FALSE(upperVoice.GetBusy());
+
+    // the note offs arrive in basic MIDI mode, and a new note plays
+    rig.NoteOff(60, 0, 1);
+    rig.NoteOff(64, 0, 14);
+    rig.NoteOn(67, 127, 0, 14);
+    rig.Render(64);
+    REQUIRE(rig.Voice(0).GetBusy());
+    REQUIRE(rig.Voice(0).Key() == 67);
+    REQUIRE_FALSE(upperVoice.GetBusy());
+  }
+
+  SECTION("an MPE Configuration Message")
+  {
+    rig.RPN(6, 0, 15);
+    rig.Render(64);
+    REQUIRE_FALSE(rig.Voice(0).GetBusy());
+    REQUIRE_FALSE(upperVoice.GetBusy());
+  }
+}
+
 TEST_CASE("MidiSynth: SetPitchBendRange is remembered across MPE mode", "[unit][extras][synth][midisynth]")
 {
   Rig rig(2);

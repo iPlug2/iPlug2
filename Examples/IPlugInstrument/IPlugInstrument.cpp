@@ -16,6 +16,7 @@ IPlugInstrument::IPlugInstrument(const InstanceInfo& info)
   GetParam(kParamLFORateTempo)->InitEnum("LFO Rate", LFO<>::k1, {LFO_TEMPODIV_VALIST});
   GetParam(kParamLFORateMode)->InitBool("LFO Sync", true);
   GetParam(kParamLFODepth)->InitPercentage("LFO Depth");
+  GetParam(kParamMPE)->InitBool("MPE", false);
     
 #if IPLUG_EDITOR // http://bit.ly/2S64BDd
   mMakeGraphicsFunc = [&]() {
@@ -60,6 +61,12 @@ IPlugInstrument::IPlugInstrument(const InstanceInfo& info)
     pGraphics->AttachControl(new IVDisplayControl(lfoPanel.GetGridCell(1, 1, 2, 3).Union(lfoPanel.GetGridCell(1, 2, 2, 3)), "", DEFAULT_STYLE, EDirection::Horizontal, 0.f, 1.f, 0.f, 1024), kCtrlTagLFOVis, "LFO");
     
     pGraphics->AttachControl(new IVGroupControl("LFO", "LFO", 10.f, 20.f, 10.f, 10.f));
+
+    // The synth is also put in MPE mode, and taken out of it, by an MPE Configuration Message. The display shows the mode it is
+    // really in, and OnIdle() makes the parameter follow it
+    const IRECT mpePanel = b.GetGridCell(0, 2, 2).GetReducedFromTop(lfoPanel.H() + 20.f).GetReducedFromBottom(10.f);
+    pGraphics->AttachControl(new IVToggleControl(mpePanel.GetFromLeft(60.f).GetCentredInside(60.f, 50.f), kParamMPE, "MPE", DEFAULT_STYLE.WithShowValue(false), "OFF", "ON"));
+    pGraphics->AttachControl(new IPlugInstrumentMPEDisplay(mpePanel.GetReducedFromLeft(70.f)), kCtrlTagMPEDisplay);
     
 #ifndef AUv3_API
     pGraphics->AttachControl(new IVButtonControl(keyboardBounds.GetFromTRHC(200, 30).GetTranslated(0, -30), SplashClickActionFunc,
@@ -94,12 +101,48 @@ void IPlugInstrument::ProcessBlock(sample** inputs, sample** outputs, int nFrame
   mDSP.ProcessBlock(nullptr, outputs, 2, nFrames, mTimeInfo.mPPQPos, mTimeInfo.mTransportIsRunning);
   mMeterSender.ProcessBlock(outputs, nFrames, kCtrlTagMeter);
   mLFOVisSender.PushData({kCtrlTagLFOVis, {float(mDSP.mLFO.GetLastOutput())}});
+
+  // send the state of the voices to the MPE display about 30 times a second
+  mSamplesSinceDisplayUpdate += nFrames;
+
+  if (mSamplesSinceDisplayUpdate >= GetSampleRate() / 30.)
+  {
+    mSamplesSinceDisplayUpdate = 0;
+    ISenderData<1, IPlugInstrumentDisplayData> d {kCtrlTagMPEDisplay, 1, 0};
+    mDSP.GetDisplayData(d.vals[0]);
+    mDisplaySender.PushData(d);
+  }
 }
 
 void IPlugInstrument::OnIdle()
 {
   mMeterSender.TransmitData(*this);
   mLFOVisSender.TransmitData(*this);
+  mDisplaySender.TransmitData(*this);
+
+  // An MPE Configuration Message puts the synth in MPE mode, or takes it out of it, without the MPE parameter changing.
+  // When that happens, set the parameter to the mode the synth is in, so that the button and the host show it.
+  // This is as timely as OnIdle(), which some hosts only call while the plug-in's UI is open.
+  const IPlugInstrumentDisplayData displayData = mDisplaySender.GetLastData().vals[0];
+  const bool synthIsMPE = displayData.mpe;
+  mHasMPEZone[0] = displayData.lowerZoneChannels > 0;
+  mHasMPEZone[1] = displayData.upperZoneChannels > 0;
+
+  if (synthIsMPE != mSynthWasMPE)
+  {
+    mSynthWasMPE = synthIsMPE;
+
+    if (GetParam(kParamMPE)->Bool() != synthIsMPE)
+    {
+      const double value = synthIsMPE ? 1. : 0.;
+      BeginInformHostOfParamChangeFromUI(kParamMPE);
+      // sets the parameter and tells the host. It also calls OnParamChange(), which asks the synth for the mode it is already in
+      SendParameterValueFromUI(kParamMPE, value);
+      EndInformHostOfParamChangeFromUI(kParamMPE);
+      // and this updates the button
+      SendParameterValueFromDelegate(kParamMPE, value, true);
+    }
+  }
 }
 
 void IPlugInstrument::OnReset()
@@ -153,6 +196,22 @@ void IPlugInstrument::OnParamChangeUI(int paramIdx, EParamSource source)
     }
   }
   #endif
+}
+
+void IPlugInstrument::SendMidiMsgFromDelegate(const IMidiMsg& msg)
+{
+  // This sends MIDI to the controls of the UI, on the main thread: it does not affect the synth or the plug-in's MIDI output.
+  // In MPE mode each note has its own pitch bend, on its own member channel, which the MPE display shows. The pitch bend
+  // wheel is for the pitch bend of a whole zone, so it only gets the pitch bend of the zones' master channels.
+  if (msg.StatusMsg() == IMidiMsg::kPitchWheel && (mHasMPEZone[0] || mHasMPEZone[1]))
+  {
+    const bool isMasterChannel = (msg.Channel() == 0 && mHasMPEZone[0]) || (msg.Channel() == 15 && mHasMPEZone[1]);
+
+    if (!isMasterChannel)
+      return;
+  }
+
+  iplug::Plugin::SendMidiMsgFromDelegate(msg);
 }
 
 bool IPlugInstrument::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
