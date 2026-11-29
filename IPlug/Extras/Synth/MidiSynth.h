@@ -174,6 +174,8 @@ private:
   const int kMPELowerZoneMasterChannel = 0;
   const int kMPEUpperZoneMasterChannel = 15;
   inline bool IsMasterChannel(int c) const { return ((c == 0)||(c == 15)); }
+  // Channels 0 and 15 are only master channels if their zone exists: a zone with 15 member channels has the other one as a member
+  bool IsMasterChannelOfZone(int c) const { return ((c == kMPELowerZoneMasterChannel) && mMPELowerZoneChannels) || ((c == kMPEUpperZoneMasterChannel) && mMPEUpperZoneChannels); }
   bool IsInLowerZone(int c) const { return ((c > 0)&&(c < mMPELowerZoneChannels)); }
   bool IsInUpperZone(int c) const { return ((c < 15)&&(c > 15 - mMPEUpperZoneChannels)); }
   int MasterChannelFor(int memberChan) const { return IsInUpperZone(memberChan) ? kMPEUpperZoneMasterChannel : kMPELowerZoneMasterChannel; }
