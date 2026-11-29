@@ -154,15 +154,28 @@ VoiceAllocator::VoiceBitsArray VoiceAllocator::VoicesMatchingAddress(VoiceAddres
   return v;
 }
 
-void VoiceAllocator::SendControlToVoiceInputs(VoiceBitsArray v, int ctlIdx, float val, int glideSamples)
+void VoiceAllocator::SendControlToVoiceInputs(VoiceBitsArray v, int ctlIdx, float val, int glideSamples, int startOffset)
 {
   // send control change to all matched voices through glide generators
   for(int i=0; i<mVoicePtrs.size(); ++i)
   {
     if(v[i])
     {
-      mVoiceGlides[i]->at(ctlIdx).SetTarget(val, 0, glideSamples, mBlockSize);
+      mVoiceGlides[i]->at(ctlIdx).SetTarget(val, startOffset, glideSamples, mBlockSize);
     }
+  }
+}
+
+void VoiceAllocator::SendExpressionToVoiceInputs(VoiceBitsArray v, int ctlIdx, const VoiceInputEvent& event)
+{
+  if(event.mImmediate)
+  {
+    // the value a note starts with: a sample-accurate change, like the note's gate
+    SendControlToVoiceInputs(v, ctlIdx, event.mValue, 1, event.mSampleOffset);
+  }
+  else
+  {
+    SendControlToVoiceInputs(v, ctlIdx, event.mValue, mControlGlideSamples);
   }
 }
 
@@ -218,17 +231,17 @@ void VoiceAllocator::ProcessEvents(int blockSize, int64_t sampleTime)
       }
       case kPitchBendAction:
       {
-        SendControlToVoiceInputs(voices, kVoiceControlPitchBend, event.mValue, mControlGlideSamples);
+        SendExpressionToVoiceInputs(voices, kVoiceControlPitchBend, event);
         break;
       }
       case kPressureAction:
       {
-        SendControlToVoiceInputs(voices, kVoiceControlPressure, event.mValue, mControlGlideSamples);
+        SendExpressionToVoiceInputs(voices, kVoiceControlPressure, event);
         break;
       }
       case kTimbreAction:
       {
-        SendControlToVoiceInputs(voices, kVoiceControlTimbre, event.mValue, mControlGlideSamples);
+        SendExpressionToVoiceInputs(voices, kVoiceControlTimbre, event);
         break;
       }
       case kSustainAction:

@@ -68,7 +68,8 @@ enum EVoiceAction
  * mAction is the type of property change.
  * mControllerNumber is the controller number to change if mAction is kController.
  * mValue is the new value associated with the change.
- * mSampleOffset is the number of samples into a processing buffer at which the change should occur.*/
+ * mSampleOffset is the number of samples into a processing buffer at which the change should occur.
+ * mImmediate makes a pitch bend, pressure or timbre change happen at mSampleOffset without the control glide. It is used to give a new note the values of its channel.*/
 struct VoiceInputEvent
 {
   VoiceAddress mAddress;
@@ -76,6 +77,7 @@ struct VoiceInputEvent
   int mControllerNumber;
   float mValue;
   int mSampleOffset;
+  bool mImmediate;
 };
 
 #pragma mark - VoiceAllocator class
@@ -148,7 +150,8 @@ private:
 
   VoiceBitsArray VoicesMatchingAddress(VoiceAddress va);
 
-  void SendControlToVoiceInputs(VoiceBitsArray v, int ctlIdx, float val, int glideSamples);
+  void SendControlToVoiceInputs(VoiceBitsArray v, int ctlIdx, float val, int glideSamples, int startOffset = 0);
+  void SendExpressionToVoiceInputs(VoiceBitsArray v, int ctlIdx, const VoiceInputEvent& event);
   void SendControlToVoicesDirect(VoiceBitsArray v, int ctlIdx, float val);
   void SendProgramChangeToVoices(VoiceBitsArray v, int pgm);
 

@@ -677,6 +677,99 @@ TEST_CASE("MidiSynth: channel messages only affect voices playing on that channe
   REQUIRE(rig.NumBusy() == 1);
 }
 
+TEST_CASE("MidiSynth: a note starts with the pitch bend, pressure and timbre of its channel", "[unit][extras][synth][midisynth]")
+{
+  SECTION("basic MIDI mode")
+  {
+    Rig rig(1);
+    rig.NoteOn(60, 127, 0, 3);
+    rig.PitchWheel(-1., 3);
+    rig.ChannelPressure(127, 3);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 3);
+    rig.Render(64);
+    rig.NoteOff(60, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.NumBusy() == 0);
+
+    // the only voice now plays a note on another channel, which has had no messages
+    rig.NoteOn(64, 127, 0, 5);
+    rig.Render(64);
+    REQUIRE(rig.Voice(0).Channel() == 5);
+    REQUIRE(rig.Voice(0).Bend() == 0.);
+    REQUIRE(rig.Voice(0).Pressure() == 0.);
+    REQUIRE(rig.Voice(0).Timbre() == 0.);
+    rig.NoteOff(64, 0, 5);
+    rig.Render(64);
+
+    // and a note on the first channel again, which still has its values
+    rig.NoteOn(67, 127, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.Voice(0).Bend() == Approx(-1.).margin(1e-6));
+    REQUIRE(rig.Voice(0).Pressure() == Approx(1.));
+    REQUIRE(rig.Voice(0).Timbre() == Approx(1.));
+  }
+
+  SECTION("MPE mode: messages sent before the note on")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+    rig.mSynth.SetControlGlideTime(0.1);
+
+    // a member channel has a pitch bend range of 48 semitones
+    rig.PitchWheel(0.25, 2);
+    rig.ChannelPressure(127, 2);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 2);
+    rig.NoteOn(60, 127, 0, 2);
+    rig.Render(64);
+    GateVoice* pVoice = rig.VoiceForKey(60);
+
+    // the note has the values after a block of 64 samples: they don't glide in, as changes during a note do
+    REQUIRE(pVoice->Bend() == Approx(1.).margin(1e-3));
+    REQUIRE(pVoice->Pressure() == Approx(1.));
+    REQUIRE(pVoice->Timbre() == Approx(1.));
+  }
+
+  SECTION("MPE mode: the master channel's values are added")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+
+    rig.PitchWheel(1., 0);
+    rig.ChannelPressure(32, 0);
+    rig.PitchWheel(0.25, 2);
+    rig.ChannelPressure(64, 2);
+    rig.NoteOn(60, 127, 0, 2);
+    rig.NoteOn(64, 127, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.VoiceForKey(60)->Bend() == Approx(1. + 2. / 12.).margin(1e-3));
+    REQUIRE(rig.VoiceForKey(60)->Pressure() == Approx(96. / 127.));
+    REQUIRE(rig.VoiceForKey(64)->Bend() == Approx(2. / 12.).margin(1e-3));
+    REQUIRE(rig.VoiceForKey(64)->Pressure() == Approx(32. / 127.));
+  }
+
+  SECTION("MPE mode: a voice does not keep the values of its previous note")
+  {
+    Rig rig(1);
+    rig.mSynth.InitBasicMPE();
+
+    rig.NoteOn(60, 127, 0, 2);
+    rig.PitchWheel(0.25, 2);
+    rig.ChannelPressure(127, 2);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 2);
+    rig.Render(64);
+    rig.NoteOff(60, 0, 2);
+    rig.Render(64);
+    REQUIRE(rig.NumBusy() == 0);
+
+    rig.NoteOn(64, 127, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.Voice(0).Channel() == 3);
+    REQUIRE(rig.Voice(0).Bend() == 0.);
+    REQUIRE(rig.Voice(0).Pressure() == 0.);
+    REQUIRE(rig.Voice(0).Timbre() == 0.);
+  }
+}
+
 TEST_CASE("MidiSynth: aftertouch drives the pressure input", "[unit][extras][synth][midisynth]")
 {
   Rig rig(4);

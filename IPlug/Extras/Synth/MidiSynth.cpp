@@ -70,6 +70,7 @@ VoiceInputEvent MidiSynth::MidiMessageToEventBasic(const IMidiMsg& msg)
     {
       event.mAction = kPressureAction;
       event.mValue = mAfterTouchLUT[msg.ChannelAfterTouch()];
+      mChannelStates[event.mAddress.mChannel].pressure = event.mValue;
       break;
     }
     case IMidiMsg::kPitchWheel:
@@ -77,6 +78,7 @@ VoiceInputEvent MidiSynth::MidiMessageToEventBasic(const IMidiMsg& msg)
       event.mAction = kPitchBendAction;
       float bendRange = mChannelStates[event.mAddress.mChannel].pitchBendRange;
       event.mValue = static_cast<float>(msg.PitchWheel()) * bendRange / 12.f;
+      mChannelStates[event.mAddress.mChannel].pitchBend = event.mValue;
       break;
     }
     case IMidiMsg::kControlChange:
@@ -89,6 +91,7 @@ VoiceInputEvent MidiSynth::MidiMessageToEventBasic(const IMidiMsg& msg)
         case IMidiMsg::kCutoffFrequency:
         {
           event.mAction = kTimbreAction;
+          mChannelStates[event.mAddress.mChannel].timbre = event.mValue;
           break;
         }
         case IMidiMsg::kSustainOnOff:
@@ -268,6 +271,44 @@ VoiceInputEvent MidiSynth::MidiMessageToEvent(const IMidiMsg& msg)
   return (mMPEMode ? MidiMessageToEventMPE(msg) : MidiMessageToEventBasic(msg));
 }
 
+// A note starts with the pitch bend, pressure and timbre of its channel, whatever the voice it is given was doing before.
+// So messages sent just before a note on, as MPE controllers do, set the initial state of the note.
+void MidiSynth::AddNoteOnExpressionEvents(const VoiceInputEvent& noteOn)
+{
+  const int channel = noteOn.mAddress.mChannel;
+  const ChannelState& state = mChannelStates[channel];
+  float pitchBend = state.pitchBend;
+  float pressure = state.pressure;
+  float timbre = state.timbre;
+
+  if(mMPEMode && !IsMasterChannel(channel))
+  {
+    // in MPE mode the values of the zone's master channel are added to those of the member channels
+    const ChannelState& masterState = mChannelStates[MasterChannelFor(channel)];
+    pitchBend += masterState.pitchBend;
+    pressure += masterState.pressure;
+    timbre += masterState.timbre;
+  }
+
+  // sent after the note on, so they are addressed to the voice, or voices, that the note was given
+  VoiceInputEvent event{};
+  event.mAddress = noteOn.mAddress;
+  event.mSampleOffset = noteOn.mSampleOffset;
+  event.mImmediate = true;
+
+  event.mAction = kPitchBendAction;
+  event.mValue = pitchBend;
+  mVoiceAllocator.AddEvent(event);
+
+  event.mAction = kPressureAction;
+  event.mValue = pressure;
+  mVoiceAllocator.AddEvent(event);
+
+  event.mAction = kTimbreAction;
+  event.mValue = timbre;
+  mVoiceAllocator.AddEvent(event);
+}
+
 // sets the number of channels in the lo or hi MPE zones.
 void MidiSynth::SetMPEZones(int channel, int nChans)
 {
@@ -437,7 +478,13 @@ bool MidiSynth::ProcessBlock(sample** inputs, sample** outputs, int nInputs, int
           // send performance messages to the voice allocator
           // message offset is relative to the start of this processSamples() block
           msg.mOffset -= startIndex;
-          mVoiceAllocator.AddEvent(MidiMessageToEvent(msg));
+          const VoiceInputEvent event = MidiMessageToEvent(msg);
+          mVoiceAllocator.AddEvent(event);
+
+          if(event.mAction == kNoteOnAction)
+          {
+            AddNoteOnExpressionEvents(event);
+          }
         }
         mMidiQueue.Remove();
       }
