@@ -148,15 +148,10 @@ void IGraphics::SetScaleConstraints(float lo, float hi)
 
 void IGraphics::RemoveControlWithTag(int ctrlTag)
 {
-  if (GetControlWithTag(ctrlTag) == mKeyboardFocus)
-    mKeyboardFocus = nullptr;
+  IControl* pControl = GetControlWithTag(ctrlTag);
 
-  if (GetControlWithTag(ctrlTag) == mModalControl)
-    mModalControl = nullptr;
-
-  mControls.DeletePtr(GetControlWithTag(ctrlTag), true);
-  mCtrlTags.erase(ctrlTag);
-  SetAllControlsDirty();
+  if (pControl)
+    RemoveControl(pControl);
 }
 
 void IGraphics::RemoveControls(int fromIdx)
@@ -3017,10 +3012,10 @@ void IGraphics::PathRoundRect(const IRECT& bounds, float cr)
 
 void IGraphics::PathEllipse(float x, float y, float r1, float r2, float angle)
 {
-  PathTransformSave();
-  
   if (r1 <= 0.0 || r2 <= 0.0)
     return;
+  
+  PathTransformSave();
   
   PathTransformTranslate(x, y);
   PathTransformRotate(angle);
