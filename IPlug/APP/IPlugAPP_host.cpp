@@ -11,6 +11,7 @@
 #include <cmath>
 #include <algorithm>
 #include "IPlugAPP_host.h"
+#include "heapbuf.h"
 
 #ifdef OS_WIN
 #include <sys/stat.h>
@@ -38,6 +39,30 @@ using namespace iplug;
 
 std::unique_ptr<IPlugAPPHost> IPlugAPPHost::sInstance;
 UINT gSCROLLMSG;
+
+// State for adapting the device's channel counts to the plug-in's. There is only ever one IPlugAPPHost
+static int sNStreamInputChans = 0;     // input channels actually opened on the device
+static int sNStreamOutputChans = 0;    // output channels actually opened on the device
+static WDL_TypedBuf<double> sSilence;  // fed to plug-in inputs when the device has no inputs
+static WDL_TypedBuf<double> sDiscard;  // written by plug-in outputs the device doesn't have
+
+// When the stream's buffer size isn't a multiple of APP_SIGNAL_VECTOR_SIZE (ASIO drivers often
+// impose sizes such as 48 or 144, and the dialog offers 32, 96 and 192) the plug-in can't process
+// in place: a vector starting near the end of the device buffer would run past it, corrupting the
+// heap. In that case audio goes through these one-vector FIFOs instead (one vector of latency)
+static bool sUseFifo = false;
+static WDL_TypedBuf<double> sInFifo;   // nPlugInputs * APP_SIGNAL_VECTOR_SIZE
+static WDL_TypedBuf<double> sOutFifo;  // nPlugOutputs * APP_SIGNAL_VECTOR_SIZE
+
+// The longest CloseAudio waits for the callback to fade out before stopping the stream anyway
+static const int kCloseAudioTimeoutMs = 1000;
+
+// First device channel (0-based) for a block of nChans channels, from the 1-based dialog selection
+static unsigned int FirstChannel(uint32_t selectedChan, int nChans, int nDeviceChans)
+{
+  const int maxFirst = std::max(0, nDeviceChans - nChans);
+  return static_cast<unsigned int>(std::clamp(static_cast<int>(selectedChan) - 1, 0, maxFirst));
+}
 
 IPlugAPPHost::IPlugAPPHost()
 : mIPlug(MakePlug(InstanceInfo{this}))
@@ -419,6 +444,10 @@ void IPlugAPPHost::ProbeAudioIO()
 {
   mAudioInputDevIDs.clear();
   mAudioOutputDevIDs.clear();
+  // Device IDs belong to one driver type, so forget the previous driver's defaults. Otherwise
+  // after switching DirectSound <-> ASIO a stale ID could be opened on the new driver
+  mDefaultInputDev = std::nullopt;
+  mDefaultOutputDev = std::nullopt;
 
   if (!mDAC)
     return;
@@ -565,13 +594,13 @@ bool IPlugAPPHost::TryToChangeAudio()
   if (mNoIO || IsScreenshotMode())
     return true;
 
-#ifdef OS_LINUX
   if (!mDAC)
   {
+#ifdef OS_LINUX
     fprintf(stderr, "Cannot initialize audio: audio driver is not initialized\n");
+#endif
     return false;
   }
-#endif
 
 #if defined OS_WIN
   // ASIO has one device, use the output for the input ID
@@ -736,10 +765,12 @@ void IPlugAPPHost::CloseAudio()
     if (mDAC->isStreamRunning())
     {
       mAudioEnding = true;
-    
-      while (!mAudioDone)
+
+      // Don't wait forever: the driver may have stopped calling back (e.g. after an ASIO
+      // reset request), in which case mAudioDone never gets set and the app hangs
+      for (int waited = 0; !mAudioDone && waited < kCloseAudioTimeoutMs; waited += 10)
         Sleep(10);
-      
+
       mDAC->abortStream();
     }
     
@@ -753,17 +784,40 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
 
   RtAudio::StreamParameters iParams, oParams;
   iParams.deviceId = inID;
-  iParams.nChannels = GetPlug()->MaxNChannels(ERoute::kInput); // TODO: flexible channel count
-  iParams.firstChannel = 0; // TODO: flexible channel count
+  // Don't ask for more input channels than the device has (e.g. the mono MacBook microphone),
+  // otherwise opening the stream fails
+  const int nPlugInputs = GetPlug()->MaxNChannels(ERoute::kInput);
+  const int nDeviceInputs = static_cast<int>(mDAC->getDeviceInfo(inID).inputChannels);
+  iParams.nChannels = std::min(nPlugInputs, nDeviceInputs);
+  iParams.firstChannel = FirstChannel(mState.mAudioInChanL, iParams.nChannels, nDeviceInputs);
 
+  // Likewise for outputs
   oParams.deviceId = outID;
-  oParams.nChannels = GetPlug()->MaxNChannels(ERoute::kOutput); // TODO: flexible channel count
-  oParams.firstChannel = 0; // TODO: flexible channel count
+  const int nPlugOutputs = GetPlug()->MaxNChannels(ERoute::kOutput);
+  const int nDeviceOutputs = static_cast<int>(mDAC->getDeviceInfo(outID).outputChannels);
+  oParams.nChannels = std::min(nPlugOutputs, nDeviceOutputs);
+  oParams.firstChannel = FirstChannel(mState.mAudioOutChanL, oParams.nChannels, nDeviceOutputs);
+
+  // The sample rate may not be supported after switching driver or device (e.g. DirectSound
+  // -> ASIO), in which case use the output device's preferred rate rather than failing to open
+  {
+    const RtAudio::DeviceInfo outInfo = mDAC->getDeviceInfo(outID);
+    const auto& rates = outInfo.sampleRates;
+
+    if (!rates.empty() && std::find(rates.begin(), rates.end(), sr) == rates.end())
+    {
+      const uint32_t newSR = outInfo.preferredSampleRate ? outInfo.preferredSampleRate : rates.front();
+      DBGMSG("sample rate %i not supported by %s, using %i\n", sr, outInfo.name.c_str(), newSR);
+      sr = newSR;
+      mState.mAudioSR = newSR;
+    }
+  }
 
   mBufferSize = iovs; // mBufferSize may get changed by stream
 
-  DBGMSG("trying to start audio stream @ %i sr, buffer size %i\nindev = %s\noutdev = %s\ninputs = %i\noutputs = %i\n",
-    sr, mBufferSize, GetAudioDeviceName(inID).c_str(), GetAudioDeviceName(outID).c_str(), iParams.nChannels, oParams.nChannels);
+  DBGMSG("trying to start audio stream @ %i sr, buffer size %i\nindev = %s\noutdev = %s\ninputs = %i (from %i)\noutputs = %i (from %i)\n",
+    sr, mBufferSize, GetAudioDeviceName(inID).c_str(), GetAudioDeviceName(outID).c_str(),
+    iParams.nChannels, iParams.firstChannel + 1, oParams.nChannels, oParams.firstChannel + 1);
 
   RtAudio::StreamOptions options;
   options.flags = RTAUDIO_NONINTERLEAVED;
@@ -788,12 +842,33 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
     return false;
   }
 
-  for (int i = 0; i < iParams.nChannels; i++)
+  // One pointer per plug-in input (not per device input), and reset the lists so they
+  // don't grow each time audio is reinitialised
+  sNStreamInputChans = iParams.nChannels;
+  sNStreamOutputChans = oParams.nChannels;
+  // mBufferSize is the size the stream actually opened with; the plug-in reads APP_SIGNAL_VECTOR_SIZE
+  // samples from each offset into the buffer
+  sSilence.Resize(mBufferSize + APP_SIGNAL_VECTOR_SIZE);
+  memset(sSilence.Get(), 0, sSilence.GetSize() * sizeof(double));
+  sDiscard.Resize(mBufferSize + APP_SIGNAL_VECTOR_SIZE);
+
+  // MBufferSize is what the driver actually gave us, which may not be what was asked for
+  sUseFifo = (mBufferSize % APP_SIGNAL_VECTOR_SIZE) != 0;
+  sInFifo.Resize(std::max(nPlugInputs, 1) * APP_SIGNAL_VECTOR_SIZE);
+  memset(sInFifo.Get(), 0, sInFifo.GetSize() * sizeof(double));
+  sOutFifo.Resize(std::max(nPlugOutputs, 1) * APP_SIGNAL_VECTOR_SIZE);
+  memset(sOutFifo.Get(), 0, sOutFifo.GetSize() * sizeof(double));
+  DBGMSG("stream opened with buffer size %i%s\n", mBufferSize, sUseFifo ? " (not a multiple of the signal vector size, using FIFO)" : "");
+
+  mInputBufPtrs.Empty();
+  mOutputBufPtrs.Empty();
+
+  for (int i = 0; i < nPlugInputs; i++)
   {
     mInputBufPtrs.Add(nullptr); //will be set in callback
   }
-    
-  for (int i = 0; i < oParams.nChannels; i++)
+
+  for (int i = 0; i < nPlugOutputs; i++)
   {
     mOutputBufPtrs.Add(nullptr); //will be set in callback
   }
@@ -869,6 +944,8 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
 
   int nins = _this->GetPlug()->MaxNChannels(ERoute::kInput);
   int nouts = _this->GetPlug()->MaxNChannels(ERoute::kOutput);
+  const int nStreamIns = sNStreamInputChans; // May be fewer than nins
+  const int nStreamOuts = sNStreamOutputChans; // May be fewer than nouts
   
   double* pInputBufferD = static_cast<double*>(pInputBuffer);
   double* pOutputBufferD = static_cast<double*>(pOutputBuffer);
@@ -879,22 +956,60 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
   if (startWait && !_this->mAudioDone)
   {
     if (doFade)
-      ApplyFades(pInputBufferD, nins, nFrames, _this->mAudioEnding);
+      ApplyFades(pInputBufferD, nStreamIns, nFrames, _this->mAudioEnding);
     
-    for (int i = 0; i < nFrames; i++)
+    // see sUseFifo
+    const bool useFifo = sUseFifo || (nFrames % APP_SIGNAL_VECTOR_SIZE) != 0;
+
+    if (useFifo)
+    {
+      for (int i = 0; i < nFrames; i++)
+      {
+        const uint32_t idx = _this->mBufIndex % APP_SIGNAL_VECTOR_SIZE;
+
+        // plug-in inputs beyond the device's channels reuse the last device channel, as below
+        for (int c = 0; c < nins; c++)
+          sInFifo.Get()[c * APP_SIGNAL_VECTOR_SIZE + idx] = nStreamIns > 0 ? pInputBufferD[std::min(c, nStreamIns - 1) * nFrames + i] : 0.;
+
+        for (int c = 0; c < nStreamOuts; c++)
+          pOutputBufferD[c * nFrames + i] = sOutFifo.Get()[c * APP_SIGNAL_VECTOR_SIZE + idx] * APP_MULT;
+
+        _this->mBufIndex = idx + 1;
+
+        if (_this->mBufIndex == APP_SIGNAL_VECTOR_SIZE)
+        {
+          for (int c = 0; c < nins; c++)
+            _this->mInputBufPtrs.Set(c, sInFifo.Get() + c * APP_SIGNAL_VECTOR_SIZE);
+
+          for (int c = 0; c < nouts; c++)
+            _this->mOutputBufPtrs.Set(c, sOutFifo.Get() + c * APP_SIGNAL_VECTOR_SIZE);
+
+          _this->mIPlug->AppProcess(_this->mInputBufPtrs.GetList(), _this->mOutputBufPtrs.GetList(), APP_SIGNAL_VECTOR_SIZE);
+          _this->mSamplesElapsed += APP_SIGNAL_VECTOR_SIZE;
+          _this->mBufIndex = 0;
+        }
+      }
+    }
+    else for (int i = 0; i < nFrames; i++)
     {
       _this->mBufIndex %= APP_SIGNAL_VECTOR_SIZE;
 
       if (_this->mBufIndex == 0)
       {
+        // Plug-in inputs beyond the device's channels reuse the last device channel
+        // (mono input -> both sides), or silence if the device has no inputs
         for (int c = 0; c < nins; c++)
         {
-          _this->mInputBufPtrs.Set(c, (pInputBufferD + (c * nFrames)) + i);
+          double* pIn = nStreamIns > 0 ? pInputBufferD + (std::min(c, nStreamIns - 1) * nFrames) + i
+                                       : sSilence.Get() + i;
+          _this->mInputBufPtrs.Set(c, pIn);
         }
         
+        // Plug-in outputs beyond the device's channels are discarded
         for (int c = 0; c < nouts; c++)
         {
-          _this->mOutputBufPtrs.Set(c, (pOutputBufferD + (c * nFrames)) + i);
+          double* pOut = c < nStreamOuts ? pOutputBufferD + (c * nFrames) + i : sDiscard.Get() + i;
+          _this->mOutputBufPtrs.Set(c, pOut);
         }
         
         _this->mIPlug->AppProcess(_this->mInputBufPtrs.GetList(), _this->mOutputBufPtrs.GetList(), APP_SIGNAL_VECTOR_SIZE);
@@ -902,7 +1017,7 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
         _this->mSamplesElapsed += APP_SIGNAL_VECTOR_SIZE;
       }
       
-      for (int c = 0; c < nouts; c++)
+      for (int c = 0; c < nStreamOuts; c++)
       {
         pOutputBufferD[c * nFrames + i] *= APP_MULT;
       }
@@ -911,14 +1026,14 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
     }
     
     if (doFade)
-      ApplyFades(pOutputBufferD, nouts, nFrames, _this->mAudioEnding);
+      ApplyFades(pOutputBufferD, nStreamOuts, nFrames, _this->mAudioEnding);
     
     if (_this->mAudioEnding)
       _this->mAudioDone = true;
   }
   else
   {
-    memset(pOutputBufferD, 0, nFrames * nouts * sizeof(double));
+    memset(pOutputBufferD, 0, nFrames * nStreamOuts * sizeof(double));
   }
   
   _this->mVecWait = std::min(_this->mVecWait + 1, uint32_t(APP_N_VECTOR_WAIT + 1));
