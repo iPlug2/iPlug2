@@ -20,6 +20,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <vector>
 #include <unordered_map>
 
@@ -83,6 +84,7 @@ private:
     std::vector<accesskit_node_id> children;
     double scale = 0.; // Only used for the root node
     bool modal = false; // The first node of the modal control \see IGraphics::SetModalControl()
+    bool textRun = false; // The contents of a node that describes editable text, which AccessKit wants as a child node \see IAccessibleNode::IsEditableText()
   };
 
   struct Action
@@ -91,18 +93,27 @@ private:
     accesskit_node_id target;
     bool hasValue = false;
     double value = 0.;
+    bool hasText = false;
+    std::string text;
+    int selAnchor = 0;
+    int selFocus = 0;
   };
 
   static constexpr accesskit_node_id kRootId = 1;
   static constexpr int kNodeIdxBits = 16;
+  static constexpr accesskit_node_id kTextRunBit = 1 << (kNodeIdxBits - 1); // Set in the id of the text run of a node
+  static constexpr int kMaxNodesPerControl = 1 << (kNodeIdxBits - 1);
 
   static accesskit_tree_update* UpdateFactory(void* pUserData);
 
   void BuildSnapshot(std::vector<Node>& nodes, accesskit_node_id& focus);
   accesskit_tree_update* MakeUpdate(bool full);
   accesskit_node* MakeNode(const Node& node) const;
+  accesskit_node* MakeTextRunNode(const Node& node) const;
   uint32_t GetControlId(IControl* pControl);
   IControl* GetControlForNode(accesskit_node_id id, int& nodeIdx) const;
+  /** @return \c true if the control is the IGraphics-drawn text entry, which is not in the main control stack, and it is being used */
+  bool IsActiveTextEntry(IControl* pControl) const;
 
   std::vector<Node> mNodes; // The nodes that were last sent to the adapter
   std::unordered_map<IControl*, uint32_t> mControlIds;

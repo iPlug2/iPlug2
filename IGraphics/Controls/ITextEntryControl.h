@@ -14,7 +14,8 @@
  * @file
  * @ingroup SpecialControls
  * @brief A Text entry widget drawn by IGraphics to optionally override platform text entries.
- * This allows better matching of text rendering during text input and display, but has disadvantages in terms of accessibility.
+ * This allows better matching of text rendering during text input and display.
+ * It is exposed to assistive technology as a text field, but unlike a platform text entry it doesn't support input methods (IME) or dictation.
  * This code is largely based on VSTGUI's generictextedit, using stb_textedit
  */
 
@@ -48,6 +49,8 @@ public:
   void OnMouseUp(float x, float y, const IMouseMod& mod) override;
   void OnMouseDblClick(float x, float y, const IMouseMod& mod) override;
   void OnEndAnimation() override;
+  void GetAccessibleNodes(IAccessibleNodeList& nodes) override;
+  bool OnAccessibleTextAction(EAccessibleAction action, int nodeIdx, const char* str, int selAnchor, int selFocus) override;
   
   static int DeleteChars(ITextEntryControl* _this, size_t pos, size_t num);
   static int InsertChars(ITextEntryControl* _this, size_t pos, const char16_t* text, size_t num);
@@ -77,6 +80,12 @@ private:
   void Paste();
   void Cut();
   void SelectAll();
+  /** @return The number of UTF-16 code units that the character (Unicode code point) at idx in mEditString takes up */
+  int CharLengthAt(int idx) const;
+  /** Convert an index in mEditString to an index in characters (Unicode code points), as used by IAccessibleNode */
+  int UTF16IdxToCharIdx(int idx) const;
+  /** Convert an index in characters (Unicode code points) to an index in mEditString */
+  int CharIdxToUTF16Idx(int charIdx) const;
   
   bool mDrawCursor = false;
   bool mEditing = false;

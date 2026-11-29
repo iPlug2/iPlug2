@@ -2613,7 +2613,9 @@ enum class EAccessibleAction
   Increment,
   Decrement,
   SetValue,
-  Focus
+  Focus,
+  SetTextSelection, // Text editing: move the caret/selection \see IControl::OnAccessibleTextAction()
+  ReplaceSelectedText // Text editing: replace the selected text, as if typing or pasting \see IControl::OnAccessibleTextAction()
 };
 
 /** Used to describe a control (or a part of a control) to assistive technology. @see IControl::GetAccessibleNodes() */
@@ -2634,6 +2636,16 @@ struct IAccessibleNode
   bool selected = false; // For RadioButton/Tab
   bool disabled = false;
   bool focusable = false; // Can take keyboard focus
+
+  // Editable text. If textSelFocus >= 0 the node is exposed as a text field whose contents are valueText, so that assistive technology can read it by character/word and follow the caret.
+  // Positions are indices of characters in valueText, where a character is a Unicode code point, and can be between 0 and the number of characters
+  int textSelAnchor = -1; // Where the selection starts. The same as textSelFocus if there is no selection
+  int textSelFocus = -1; // Where the selection ends, which is where the caret is
+  IRECT textBounds; // The bounds of the (single line of) text itself
+  std::vector<float> textCharWidths; // Optional: the advance width of each character in valueText, starting from textBounds.L. Lets assistive technology locate the caret
+
+  /** @return \c true if the node describes editable text */
+  bool IsEditableText() const { return role == EAccessibleRole::TextInput && textSelFocus >= 0; }
 
   /** @return \c true if the role is one that the user can interact with */
   bool IsInteractive() const
@@ -2659,7 +2671,8 @@ struct IAccessibleNode
       && value == rhs.value && min == rhs.min && max == rhs.max && step == rhs.step
       && toggled == rhs.toggled && expanded == rhs.expanded && selected == rhs.selected && disabled == rhs.disabled && focusable == rhs.focusable
       && !strcmp(label.Get(), rhs.label.Get()) && !strcmp(valueText.Get(), rhs.valueText.Get())
-      && !strcmp(description.Get(), rhs.description.Get());
+      && !strcmp(description.Get(), rhs.description.Get())
+      && textSelAnchor == rhs.textSelAnchor && textSelFocus == rhs.textSelFocus && textBounds == rhs.textBounds && textCharWidths == rhs.textCharWidths;
   }
 
   bool operator!=(const IAccessibleNode& rhs) const { return !(*this == rhs); }

@@ -34,6 +34,7 @@
 #include "TestCustomShaderControl.h"
 #include "TestTextOrientationControl.h"
 #include "TestTextSizeControl.h"
+#include "TestTextEntryControl.h"
 #include "TestSizeControl.h"
 #include "TestGFXLabel.h"
 #include "TestMPSControl.h"

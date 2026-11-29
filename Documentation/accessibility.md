@@ -84,6 +84,8 @@ To hide a control from assistive technology, call `SetAccessibleRole(EAccessible
 
 A node that shows or hides something, such as a button that opens a section, can set `IAccessibleNode::expanded` (`-1` if it doesn't expand, otherwise `0` or `1`).
 
+A control that edits a single line of text itself can describe it with a `TextInput` node: put the text in `valueText`, set `textSelAnchor` and `textSelFocus` to the selection (character indices, equal if there is only a caret), and optionally `textBounds` and `textCharWidths` so that the caret can be located. Override `IControl::OnAccessibleTextAction()` to let assistive technology move the selection and replace text. `ITextEntryControl` is the example.
+
 ## Dialogs and overlays
 
 `IGraphics::SetModalControl()` makes a control, such as a dialog or an overlay, modal. Until you call `SetModalControl(nullptr)`, only it and its children can take the keyboard focus, receive key presses or be reached by assistive technology, which is told that it is modal. Mouse input isn't affected. Give a control in it the focus when it is shown, and give the focus back when it is dismissed:
@@ -108,6 +110,7 @@ void MyDialog::Dismiss()
 ## Limitations
 
 - visionOS and Web are not supported yet.
-- The contents of `IPopupMenuControl` and `ITextEntryControl` (the menus and text entries drawn by IGraphics) are not exposed. Platform menus and text entries are.
+- The contents of `IPopupMenuControl` (the menu drawn by IGraphics) are not exposed. Platform menus are.
+- `ITextEntryControl` (the text entry drawn by IGraphics) is exposed as a text field that takes the focus while it is open, with its text, caret and selection, so a screen reader can echo typing and read by character or word. It doesn't support input methods (IME) or dictation, which platform text entries do.
 - Meters are exposed without a value, and `IVKeyboardControl` is not exposed.
 - Whether the Tab and arrow keys reach a plug-in's UI depends on the host.
