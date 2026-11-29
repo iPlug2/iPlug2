@@ -127,6 +127,7 @@ public:
   IPeakSender(double minThresholdDb = -90., float windowSizeMs = 5.0f)
   : ISender<MAXNC, QUEUE_SIZE, float>()
   , mThreshold(static_cast<float>(DBToAmp(minThresholdDb)))
+  , mWindowSizeMs(windowSizeMs)
   {
     Reset(DEFAULT_SAMPLE_RATE);
   }
@@ -270,6 +271,7 @@ public:
   {
     mWindowSizeMs = static_cast<float>(timeMs);
     mWindowSize = static_cast<int>(timeMs * 0.001 * sampleRate);
+    mCount = 0;
 
     for (auto i=0; i<MAXNC; i++)
     {
@@ -295,11 +297,9 @@ public:
   {
     for (auto s = 0; s < nFrames; s++)
     {
-      int windowPos = s % mWindowSize;
-      
       for (auto c = chanOffset; c < (chanOffset + nChans); c++)
       {
-        mBuffers[c][windowPos] = static_cast<float>(inputs[c][s]);
+        mBuffers[c][mCount] = static_cast<float>(inputs[c][s]);
       }
       
       if (mCount == 0)
@@ -307,6 +307,7 @@ public:
         ISenderData<MAXNC, std::pair<float, float>> d {ctrlTag, nChans, chanOffset};
         
         auto avgSum = 0.0f;
+        bool peakHeld = false;
         
         for (auto c = chanOffset; c < (chanOffset + nChans); c++)
         {
@@ -370,6 +371,7 @@ public:
           }
           
           std::get<0>(d.vals[c]) = mHeldPeaks[c];
+          peakHeld |= mHeldPeaks[c] > 0.0f;
           
           // set avg value
           auto smoothedAvg = mEnvFollowers[c].Process(avgVal, mAttackTimeSamples, mDecayTimeSamples);
@@ -385,23 +387,22 @@ public:
         else
         {
           // This makes sure that the data is still pushed if
-          // peakholds are still active
-          bool counterActive = false;
-          
+          // peakholds are still active: the held peaks are sent, with
+          // the average cleared, and once the holds have run out one
+          // more push clears the peaks
           for (auto c = chanOffset; c < (chanOffset + nChans); c++)
           {
-            counterActive &= mPeakHoldCounters[c] > 0;
-            std::get<0>(d.vals[c]) = 0.0f;
             std::get<1>(d.vals[c]) = 0.0f;
           }
           
-          if (counterActive)
+          if (peakHeld || mPeakWasHeld)
           {
             ISender<MAXNC, QUEUE_SIZE, std::pair<float, float>>::PushData(d);
           }
         }
         
         mPreviousSum = avgSum;
+        mPeakWasHeld = peakHeld;
       }
       
       mCount++;
@@ -412,6 +413,7 @@ private:
   float mThreshold = 0.01f;
   bool mRMSMode = false;
   float mPreviousSum = 1.0f;
+  bool mPeakWasHeld = false;
   int mWindowSize = 32;
   int mPeakHoldTime = 1 << 16;
   int mCount = 0;
@@ -559,6 +561,7 @@ public:
   {
     mWindowType = windowType;
     CalculateWindow();
+    CalculateScalingFactors();
   }
   
   void SetOutputType(EOutputType outputType)
@@ -683,14 +686,11 @@ private:
 
   void CalculateScalingFactors()
   {
-    const float M = static_cast<float>(mFFTSize - 1);
-
     auto scaling = 0.0f;
 
     for (auto i = 0; i < mFFTSize; i++)
     {
-      auto v = 0.5f * (1.0f - std::cos(2.0f * PI * i / M));
-      scaling += v;
+      scaling += mWindow[i];
     }
 
     mScalingFactor = scaling * scaling;

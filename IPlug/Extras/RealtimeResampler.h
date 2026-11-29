@@ -54,7 +54,7 @@ public:
   };
 
   using BlockProcessFunc = std::function<void(T**, T**, int, int)>;
-  using LanczosResampler = LanczosResampler<T, NCHANS, A>;
+  using LanczosResampler = iplug::LanczosResampler<T, NCHANS, A>;
 
   /** Constructor
    * @param innerSampleRate The sample rate that the provided DSP block will process at
@@ -94,7 +94,7 @@ public:
 
     ClearBuffers();
   
-    if (mResamplingMode == ESRCMode::kLancsoz)
+    if (mResamplingMode == ESRCMode::kLancsoz && mInnerSampleRate != mOuterSampleRate)
     {
       const T outerRate = static_cast<T>(mOuterSampleRate);
       const T innerRate = static_cast<T>(mInnerSampleRate);
@@ -109,9 +109,9 @@ public:
       assert(populated >= outSamplesRequired && "Didn't get enough samples required for warm up!");
       mOutResampler->PushBlock(mOutputPtrs.GetList(), populated, NCHANS);
       
-      // magic number that we seem to need to align when compensating for latency
-      constexpr auto addedLatency = 2;
-      mLatency = static_cast<int>(inSamplesRequired + addedLatency);
+      // Each resampler also delays the signal by one sample at its input rate, which for the second one is mInRatio samples at the outer rate
+      const auto addedLatency = 1.0 + mInRatio;
+      mLatency = static_cast<int>(std::round(static_cast<double>(inSamplesRequired) + addedLatency));
     }
     else
     {
@@ -194,7 +194,7 @@ private:
         {
           const T x0 = inputs[chan][readPosInt];
           const T x1 = ((readPosInt + 1) < inputLength) ? inputs[chan][readPosInt + 1] 
-                                                       : inputs[chan][readPosInt - 1];
+                                                       : inputs[chan][std::max(readPosInt - 1, 0)];
           outputs[chan][writePos] = (T(1) - y) * x0 + y * x1;
         }
       }

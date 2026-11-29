@@ -10,10 +10,6 @@
 
 // Unit tests for LanczosResampler and RealtimeResampler (IPlug/Extras/LanczosResampler.h, RealtimeResampler.h)
 
-// RealtimeResampler.h does not compile with GCC before 13 ("declaration of 'using LanczosResampler = ...' changes
-// meaning of 'LanczosResampler'"), so these tests are left out there
-#if !defined(__GNUC__) || defined(__clang__) || __GNUC__ >= 13
-
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -591,21 +587,16 @@ TEST_CASE("RealtimeResampler: GetLatency reports the delay of the Lanczos round 
   REQUIRE(delay.fitError < 0.01);
 
   // the true delay is not in general a whole number of samples at the outer rate, so the reported
-  // latency cannot always be exact (but see the hidden test below)
-  REQUIRE(std::fabs(delay.measured - delay.reported) <= 1.5);
+  // latency is the nearest whole number of samples
+  REQUIRE(std::fabs(delay.measured - delay.reported) <= 0.51);
 
   // and nothing much comes out before then (the filters do ring slightly ahead of the signal)
   REQUIRE(delay.peakBeforeSignal < 0.02);
 }
 
-// SUSPECTED BUG: IPlug/Extras/RealtimeResampler.h:112-114 the latency is the number of input samples
-// used to warm up the resamplers plus a "magic number" of 2. When the inner rate is lower than the
-// outer rate that is one sample short: e.g. at 96kHz outer / 48kHz inner the round trip delay is
-// exactly 45 samples but 44 is reported (and 88.2kHz / 44.1kHz likewise), so a host compensating for
-// the reported latency leaves the plug-in one sample late.
-TEST_CASE("RealtimeResampler: GetLatency is exact when the round trip delay is a whole number of samples", "[.][bug]")
+TEST_CASE("RealtimeResampler: GetLatency is exact when the round trip delay is a whole number of samples", "[unit][extras][resampler]")
 {
-  const auto rates = GENERATE(Rates{96000., 48000.}, Rates{88200., 44100.});
+  const auto rates = GENERATE(Rates{96000., 48000.}, Rates{88200., 44100.}, Rates{192000., 48000.});
 
   const auto delay = MeasureRoundTripDelay(rates.in, rates.out, 256);
 
@@ -802,12 +793,8 @@ TEST_CASE("RealtimeResampler: single precision", "[unit][extras][resampler]")
   REQUIRE(extrastest::MaxAbsDiff(outL.data(), outR.data(), nFrames) == 0.);
 }
 
-// BUG: IPlug/Extras/RealtimeResampler.h:76-119 Reset() in Lanczos mode always computes a latency from
-// the warm-up of the two resamplers, even when the inner and outer sample rates are equal - in which
-// case ProcessBlock() (line 130) bypasses the resamplers altogether and there is no delay at all. A
-// plug-in that reports GetLatency() to the host is then compensated for 31 samples of latency that
-// it does not have.
-TEST_CASE("RealtimeResampler: no latency is reported when the rates are equal", "[.][bug]")
+// ProcessBlock() bypasses the resamplers when the inner and outer sample rates are equal
+TEST_CASE("RealtimeResampler: no latency is reported when the rates are equal", "[unit][extras][resampler]")
 {
   const double sr = GENERATE(44100., 48000.);
 
@@ -823,14 +810,9 @@ TEST_CASE("RealtimeResampler: no latency is reported when the rates are equal", 
   REQUIRE(resampler.GetLatency() == 0);
 }
 
-// BUG: IPlug/Extras/RealtimeResampler.h:196-197 LinearInterpolate() reads inputs[chan][readPosInt - 1]
-// when there is no next sample to interpolate towards. For a one sample block (which hosts do send,
-// e.g. when splitting blocks for sample accurate automation) readPosInt is 0, so this reads
-// inputs[chan][-1]: one element before the start of the caller's buffer (reported by AddressSanitizer
-// as a buffer underflow). Since the interpolation weight is zero in that case the value read is not
-// used, so a debugger/sanitizer is needed to see it; the expectation here is simply that a one sample
-// block passes through.
-TEST_CASE("RealtimeResampler: linear interpolation of a one sample block", "[.][bug]")
+// Hosts do send one sample blocks, e.g. when splitting blocks for sample accurate automation. Run
+// under AddressSanitizer this also checks that nothing outside the block is read.
+TEST_CASE("RealtimeResampler: linear interpolation of a one sample block", "[unit][extras][resampler]")
 {
   Realtime resampler(48000., Realtime::ESRCMode::kLinearInterpolation);
   resampler.Reset(44100., 64);
@@ -845,5 +827,3 @@ TEST_CASE("RealtimeResampler: linear interpolation of a one sample block", "[.][
   REQUIRE(outL[0] == Approx(0.5));
   REQUIRE(outR[0] == Approx(-0.5));
 }
-
-#endif // GCC >= 13

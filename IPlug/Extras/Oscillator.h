@@ -19,7 +19,8 @@ class IOscillator
 {
 public:
   IOscillator(double startPhase = 0., double startFreq = 1.)
-  : mStartPhase(startPhase)
+  : mPhase(startPhase)
+  , mStartPhase(startPhase)
   {
     SetFreqCPS(startFreq);
   }
@@ -133,7 +134,7 @@ class FastSinOscillator : public IOscillator<T>
 
 public:
   FastSinOscillator(double startPhase = 0., double startFreq = 1.)
-  : IOscillator<T>(startPhase * tableSizeM1, startFreq)
+  : IOscillator<T>(startPhase, startFreq)
   {
   }
 
@@ -176,7 +177,7 @@ public:
 
   void ProcessBlock(T* pOutput, int nFrames)
   {
-    double phase = IOscillator<T>::mPhase + (double) UNITBIT32;
+    double phase = IOscillator<T>::mPhase * tableSize + (double) UNITBIT32;
     const double phaseIncr = IOscillator<T>::mPhaseIncr * tableSize;
 
     union tabfudge tf;
@@ -186,10 +187,11 @@ public:
     for (auto s = 0; s < nFrames; s++)
     {
       tf.d = phase;
-      phase += phaseIncr;
-      const T* addr = mLUT + (tf.i[HIOFFSET] & tableSizeM1); // Obtain the integer portion
+      const int index = tf.i[HIOFFSET] & tableSizeM1; // Obtain the integer portion
+      const T* addr = mLUT + index;
       tf.i[HIOFFSET] = normhipart; // Force the double to wrap.
       const double frac = tf.d - UNITBIT32;
+      phase = tf.d + index + phaseIncr; // Advance from the wrapped phase, so that it stays in range however long the block is
       const T f1 = addr[0];
       const T f2 = addr[1];
       mLastOutput = pOutput[s] = T(f1 + frac * (f2 - f1));
@@ -200,7 +202,7 @@ public:
     const int normhipart2 = tf.i[HIOFFSET];
     tf.d = phase + (UNITBIT32 * tableSize - UNITBIT32); // Remove the offset we introduced at the start of UNITBIT32.
     tf.i[HIOFFSET] = normhipart2;
-    IOscillator<T>::mPhase = tf.d - UNITBIT32 * tableSize;
+    IOscillator<T>::mPhase = (tf.d - UNITBIT32 * tableSize) / tableSize;
   }
 
   T mLastOutput = 0.;
