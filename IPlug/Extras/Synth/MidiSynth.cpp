@@ -270,8 +270,9 @@ VoiceInputEvent MidiSynth::MidiMessageToEvent(const IMidiMsg& msg)
 }
 
 // Sends the pitch bend, pressure and timbre of each member channel, plus that of its master channel, to the voices of a zone
-// whose master channel value changed. This happens once for each block of processing, however many messages there were
-// on the master channel, so that a burst of them can't fill the voice allocator's event queue.
+// whose master channel value changed. This happens before each note on and once at the end of each block of processing,
+// however many messages there were on the master channel, so that a burst of them can't fill the voice allocator's event queue.
+// The tables below are in the order of EMasterExpression.
 void MidiSynth::AddMasterChannelEvents()
 {
   static constexpr EVoiceAction kActions[kNumMasterExpressions] = {kPitchBendAction, kPressureAction, kTimbreAction};
@@ -517,14 +518,17 @@ bool MidiSynth::ProcessBlock(sample** inputs, sample** outputs, int nInputs, int
           msg.mOffset -= startIndex;
           const VoiceInputEvent event = MidiMessageToEvent(msg);
 
-          if(event.mAction != kNullAction)
-          {
-            mVoiceAllocator.AddEvent(event);
-          }
-
           if(event.mAction == kNoteOnAction)
           {
+            // A master channel value that changed before this note on goes to the voices first. The note then starts with
+            // it, and is not made to glide to it by an event that comes after the note's own.
+            AddMasterChannelEvents();
+            mVoiceAllocator.AddEvent(event);
             AddNoteOnExpressionEvents(event);
+          }
+          else if(event.mAction != kNullAction)
+          {
+            mVoiceAllocator.AddEvent(event);
           }
         }
         mMidiQueue.Remove();

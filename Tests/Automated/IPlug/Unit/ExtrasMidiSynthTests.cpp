@@ -1259,6 +1259,55 @@ TEST_CASE("MidiSynth: a burst of MPE master channel messages does not lose the m
   REQUIRE(pChannel2->Timbre() == Approx(1.));
 }
 
+// The master channel's values reach the voices once per block, after the other events. A note on in the same block must
+// still start with them, and not glide to them
+TEST_CASE("MidiSynth: a note starts with an MPE master channel value sent in the same block", "[unit][extras][synth][midisynth]")
+{
+  SECTION("lower zone")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+    rig.mSynth.SetControlGlideTime(0.1);
+
+    rig.PitchWheel(1., 0);
+    rig.ChannelPressure(64, 0);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 0);
+    rig.NoteOn(60, 127, 0, 2);
+    rig.Render(64);
+    GateVoice* pVoice = rig.VoiceForKey(60);
+    REQUIRE(pVoice->Bend() == Approx(2. / 12.).margin(1e-3));
+    REQUIRE(pVoice->Pressure() == Approx(64. / 127.));
+    REQUIRE(pVoice->Timbre() == Approx(1.));
+  }
+
+  SECTION("upper zone")
+  {
+    Rig rig(2, VoiceAllocator::kPolyModePoly, 1);
+    rig.RPN(6, 7, 15);
+    rig.Render(64);
+    rig.mSynth.SetControlGlideTime(0.1);
+
+    rig.PitchWheel(-1., 15);
+    rig.NoteOn(60, 127, 0, 14);
+    rig.Render(64);
+    REQUIRE(rig.VoiceForKey(60)->Bend() == Approx(-2. / 12.).margin(1e-3));
+  }
+
+  SECTION("a master channel value sent after the note on glides")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+    rig.mSynth.SetControlGlideTime(0.1);
+
+    rig.NoteOn(60, 127, 0, 2);
+    rig.PitchWheel(1., 0);
+    rig.Render(64);
+    GateVoice* pVoice = rig.VoiceForKey(60);
+    REQUIRE(pVoice->Bend() > 0.);
+    REQUIRE(pVoice->Bend() < 0.1 / 12.);
+  }
+}
+
 TEST_CASE("MidiSynth: MPE mode is left by setting the zone to no channels", "[unit][extras][synth][midisynth]")
 {
   Rig rig(2);
