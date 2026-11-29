@@ -16,6 +16,7 @@ IPlugInstrument::IPlugInstrument(const InstanceInfo& info)
   GetParam(kParamLFORateTempo)->InitEnum("LFO Rate", LFO<>::k1, {LFO_TEMPODIV_VALIST});
   GetParam(kParamLFORateMode)->InitBool("LFO Sync", true);
   GetParam(kParamLFODepth)->InitPercentage("LFO Depth");
+  GetParam(kParamMPE)->InitBool("MPE", false);
     
 #if IPLUG_EDITOR // http://bit.ly/2S64BDd
   mMakeGraphicsFunc = [&]() {
@@ -60,6 +61,11 @@ IPlugInstrument::IPlugInstrument(const InstanceInfo& info)
     pGraphics->AttachControl(new IVDisplayControl(lfoPanel.GetGridCell(1, 1, 2, 3).Union(lfoPanel.GetGridCell(1, 2, 2, 3)), "", DEFAULT_STYLE, EDirection::Horizontal, 0.f, 1.f, 0.f, 1024), kCtrlTagLFOVis, "LFO");
     
     pGraphics->AttachControl(new IVGroupControl("LFO", "LFO", 10.f, 20.f, 10.f, 10.f));
+
+    // The synth is also put in MPE mode, and taken out of it, by an MPE Configuration Message, so the display shows the mode it is really in
+    const IRECT mpePanel = b.GetGridCell(0, 2, 2).GetReducedFromTop(lfoPanel.H() + 20.f).GetReducedFromBottom(10.f);
+    pGraphics->AttachControl(new IVToggleControl(mpePanel.GetFromLeft(60.f).GetCentredInside(60.f, 50.f), kParamMPE, "MPE", DEFAULT_STYLE.WithShowValue(false), "OFF", "ON"));
+    pGraphics->AttachControl(new IPlugInstrumentMPEDisplay(mpePanel.GetReducedFromLeft(70.f)), kCtrlTagMPEDisplay);
     
 #ifndef AUv3_API
     pGraphics->AttachControl(new IVButtonControl(keyboardBounds.GetFromTRHC(200, 30).GetTranslated(0, -30), SplashClickActionFunc,
@@ -94,12 +100,24 @@ void IPlugInstrument::ProcessBlock(sample** inputs, sample** outputs, int nFrame
   mDSP.ProcessBlock(nullptr, outputs, 2, nFrames, mTimeInfo.mPPQPos, mTimeInfo.mTransportIsRunning);
   mMeterSender.ProcessBlock(outputs, nFrames, kCtrlTagMeter);
   mLFOVisSender.PushData({kCtrlTagLFOVis, {float(mDSP.mLFO.GetLastOutput())}});
+
+  // send the state of the voices to the MPE display about 30 times a second
+  mSamplesSinceDisplayUpdate += nFrames;
+
+  if (mSamplesSinceDisplayUpdate >= GetSampleRate() / 30.)
+  {
+    mSamplesSinceDisplayUpdate = 0;
+    ISenderData<1, IPlugInstrumentDisplayData> d {kCtrlTagMPEDisplay, 1, 0};
+    mDSP.GetDisplayData(d.vals[0]);
+    mDisplaySender.PushData(d);
+  }
 }
 
 void IPlugInstrument::OnIdle()
 {
   mMeterSender.TransmitData(*this);
   mLFOVisSender.TransmitData(*this);
+  mDisplaySender.TransmitData(*this);
 }
 
 void IPlugInstrument::OnReset()

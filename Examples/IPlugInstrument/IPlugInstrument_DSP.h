@@ -6,6 +6,8 @@
 #include "Smoothers.h"
 #include "LFO.h"
 
+#include <atomic>
+
 using namespace iplug;
 
 enum EModulations
@@ -25,7 +27,7 @@ public:
   {
   public:
     Voice()
-    : mAMPEnv("gain", [&](){ mOSC.Reset(); }) // capture ok on RT thread?
+    : mAMPEnv("gain", [&](){ mOSC.Reset(); mTimbreOSC.Reset(); }) // capture ok on RT thread?
     {
 //      DBGMSG("new Voice: %i control inputs.\n", static_cast<int>(mInputs.size()));
     }
@@ -38,6 +40,7 @@ public:
     void Trigger(double level, bool isRetrigger) override
     {
       mOSC.Reset();
+      mTimbreOSC.Reset();
       
       if(isRetrigger)
         mAMPEnv.Retrigger(level);
@@ -59,6 +62,7 @@ public:
 
       // or write the entire control ramp to a buffer, like this, to get sample-accurate ramps:
       mInputs[kVoiceControlTimbre].Write(mTimbreBuffer.Get(), startIdx, nFrames);
+      mInputs[kVoiceControlPressure].Write(mPressureBuffer.Get(), startIdx, nFrames);
       
       // convert from "1v/oct" pitch space to frequency in Hertz
       double osc1Freq = 440. * pow(2., pitch + pitchBend + inputs[kModLFO][0]);
@@ -66,11 +70,25 @@ public:
       // make sound output for each output channel
       for(auto i = startIdx; i < startIdx + nFrames; i++)
       {
-        float noise = mTimbreBuffer.Get()[i] * Rand();
-        // an MPE synth can use pressure here in addition to gain
-        outputs[0][i] += (mOSC.Process(osc1Freq) + noise) * mAMPEnv.Process(inputs[kModSustainSmoother][i]) * mGain;
+        // The three dimensions of an MPE note each do one thing that is easy to hear, and to measure:
+        // pitch bend moves the oscillator, timbre (CC74) fades in a third harmonic, and pressure
+        // (channel aftertouch) raises the level, by 6dB at full pressure.
+        const T timbre = mTimbreBuffer.Get()[i] * kTimbreHarmonicGain;
+        const T pressure = 1. + mPressureBuffer.Get()[i];
+        outputs[0][i] += (mOSC.Process(osc1Freq) + mTimbreOSC.Process(osc1Freq * kTimbreHarmonic) * timbre) * mAMPEnv.Process(inputs[kModSustainSmoother][i]) * pressure * mGain;
         outputs[1][i] = outputs[0][i];
       }
+    }
+
+    /** Fills in what the UI shows for this voice. Called on the audio thread, after the voices are processed. */
+    void GetState(IPlugInstrumentVoiceState& state) const
+    {
+      state.busy = GetBusy();
+      state.zone = mZone;
+      state.channel = mChannel;
+      state.note = static_cast<float>(69. + 12. * (mInputs[kVoiceControlPitch].endValue + mInputs[kVoiceControlPitchBend].endValue));
+      state.pressure = static_cast<float>(mInputs[kVoiceControlPressure].endValue);
+      state.timbre = static_cast<float>(mInputs[kVoiceControlTimbre].endValue);
     }
 
     void SetSampleRateAndBlockSize(double sampleRate, int blockSize) override
@@ -78,7 +96,9 @@ public:
       mOSC.SetSampleRate(sampleRate);
       mAMPEnv.SetSampleRate(sampleRate);
       
+      mTimbreOSC.SetSampleRate(sampleRate);
       mTimbreBuffer.Resize(blockSize);
+      mPressureBuffer.Resize(blockSize);
     }
 
     void SetProgramNumber(int pgm) override
@@ -93,33 +113,36 @@ public:
     }
 
   public:
+    static constexpr double kTimbreHarmonic = 3.; // the harmonic that timbre fades in
+    static constexpr double kTimbreHarmonicGain = 0.5; // its level, relative to the fundamental, at full timbre
+
     FastSinOscillator<T> mOSC;
+    FastSinOscillator<T> mTimbreOSC;
     ADSREnvelope<T> mAMPEnv;
 
   private:
     WDL_TypedBuf<float> mTimbreBuffer;
-
-    // noise generator for test
-    uint32_t mRandSeed = 0;
-    
-    // return single-precision floating point number on [-1, 1]
-    float Rand()
-    {
-      mRandSeed = mRandSeed * 0x0019660D + 0x3C6EF35F;
-      uint32_t temp = ((mRandSeed >> 9) & 0x007FFFFF) | 0x3F800000;
-      return (*reinterpret_cast<float*>(&temp))*2.f - 3.f;
-    }
-
+    WDL_TypedBuf<float> mPressureBuffer;
   };
 
 public:
 #pragma mark -
-  IPlugInstrumentDSP(int nVoices)
+  /** @param nVoices The number of voices for zone 0, which plays all notes in basic MIDI mode, and the notes of the lower zone in MPE mode
+   * @param nUpperZoneVoices The number of voices for zone 1, which only plays the notes of the MPE upper zone */
+  IPlugInstrumentDSP(int nVoices, int nUpperZoneVoices = 0)
   {
+    assert(nVoices + nUpperZoneVoices <= kMaxDisplayVoices);
+
     for (auto i = 0; i < nVoices; i++)
     {
       // add a voice to Zone 0.
       mSynth.AddVoice(new Voice(), 0);
+    }
+
+    for (auto i = 0; i < nUpperZoneVoices; i++)
+    {
+      // add a voice to Zone 1. A note is only played by the voices in its zone.
+      mSynth.AddVoice(new Voice(), 1);
     }
 
     // some MidiSynth API examples:
@@ -135,6 +158,14 @@ public:
       memset(outputs[i], 0, nFrames * sizeof(T));
     }
     
+    // MPE mode is changed here, rather than in SetParam(), because the synth reads its zones while it processes MIDI
+    const int mpeRequest = mMPERequest.exchange(kMPENoRequest);
+
+    if (mpeRequest == kMPEOn)
+      mSynth.InitBasicMPE();
+    else if (mpeRequest == kMPEOff && mSynth.IsMPEMode())
+      mSynth.ExitMPE();
+
     mParamSmoother.ProcessBlock(mParamsToSmooth, mModulations.GetList(), nFrames);
     mLFO.ProcessBlock(mModulations.GetList()[kModLFO], nFrames, qnPos, transportIsRunning, tempo);
     mSynth.ProcessBlock(mModulations.GetList(), outputs, 0, nOutputs, nFrames);
@@ -166,6 +197,18 @@ public:
     mSynth.AddMidiMsgToQueue(msg);
   }
 
+  /** Fills in what the UI shows: the MPE zones, and the state of each voice. Call on the audio thread. */
+  void GetDisplayData(IPlugInstrumentDisplayData& data)
+  {
+    data.mpe = mSynth.IsMPEMode();
+    data.lowerZoneChannels = mSynth.NMPEMemberChannels(false);
+    data.upperZoneChannels = mSynth.NMPEMemberChannels(true);
+    data.nVoices = static_cast<int>(mSynth.NVoices());
+
+    for (int v = 0; v < data.nVoices; v++)
+      static_cast<Voice*>(mSynth.GetVoice(v))->GetState(data.voices[v]);
+  }
+
   void SetParam(int paramIdx, double value)
   {
     using EEnvStage = ADSREnvelope<sample>::EStage;
@@ -190,6 +233,10 @@ public:
         });
         break;
       }
+      case kParamMPE:
+        // The synth also enters and leaves MPE mode by itself, when it gets an MPE Configuration Message (RPN 6)
+        mMPERequest = value > 0.5 ? kMPEOn : kMPEOff;
+        break;
       case kParamLFODepth:
         mLFO.SetScalar(value / 100.);
         break;
@@ -217,4 +264,8 @@ public:
   LogParamSmooth<T, kNumModulations> mParamSmoother;
   sample mParamsToSmooth[kNumModulations];
   LFO<T> mLFO;
+
+private:
+  enum EMPERequest { kMPENoRequest = -1, kMPEOff, kMPEOn };
+  std::atomic<int> mMPERequest {kMPENoRequest};
 };

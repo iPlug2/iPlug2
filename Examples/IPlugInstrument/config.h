@@ -42,6 +42,9 @@
 #define AAX_PLUG_CATEGORY_STR "Synth"
 
 #define VST3_SUBCATEGORY "Instrument|Synth"
+// MPE needs all 16 MIDI channels. A VST3 plug-in gets MIDI CCs, channel pressure and pitch bend as parameters, so it needs those for each
+// channel too. VST3_NUM_MIDI_IN_CHANS=16 and VST3_NUM_CC_CHANS=16 are set in CMakeLists.txt, config/IPlugInstrument-mac.xcconfig and
+// config/IPlugInstrument-win.props, not here: the VST3 sources of iPlug2 that use them don't include config.h
 #define CLAP_MANUAL_URL "https://iplug2.github.io/manuals/example_manual.pdf"
 #define CLAP_SUPPORT_URL "https://github.com/iPlug2/iPlug2/wiki"
 #define CLAP_DESCRIPTION "iPlug2 instrument example"

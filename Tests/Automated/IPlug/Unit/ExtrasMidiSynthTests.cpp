@@ -1312,6 +1312,42 @@ TEST_CASE("MidiSynth: MPE channels 0 and 15 are member channels when the other z
   }
 }
 
+TEST_CASE("MidiSynth: MPE mode and its zones can be set and read", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(2);
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 0);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  // all 15 member channels in the lower zone
+  rig.mSynth.InitBasicMPE();
+  REQUIRE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 15);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  rig.mSynth.ExitMPE();
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 0);
+
+  // the zones set by MPE Configuration Messages
+  rig.RPN(6, 7, 0);
+  rig.RPN(6, 5, 15);
+  rig.Render(64);
+  REQUIRE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 7);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 5);
+
+  // ExitMPE() removes both, and the pitch bend range is that of basic MIDI again
+  rig.mSynth.ExitMPE();
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  rig.NoteOn(60, 127, 0, 1);
+  rig.PitchWheel(-1., 1);
+  rig.Render(64);
+  REQUIRE(rig.VoiceForKey(60)->Bend() == Approx(-1.).margin(1e-6));
+}
+
 TEST_CASE("MidiSynth: SetPitchBendRange is remembered across MPE mode", "[unit][extras][synth][midisynth]")
 {
   Rig rig(2);
