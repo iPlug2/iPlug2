@@ -155,7 +155,7 @@ The tree is rebuilt only on frames where some control is dirty, and hidden contr
 - Check that every interactive control has a sensible label, that values read with units, that Tab order is logical, and that changes from the screen reader show up in the host's automation.
 - In Debug standalone builds, the screenshot skill can confirm the focus ring renders.
 
-Mention the current limitations when relevant: no Linux/iOS/Web; the IGraphics-drawn `IPopupMenuControl` and `ITextEntryControl` aren't exposed (platform menus and text entry are); meters have no value; `IVKeyboardControl` isn't exposed.
+Mention the current limitations when relevant: no Linux/iOS/Web; the IGraphics-drawn `IPopupMenuControl` isn't exposed (platform menus are); the IGraphics-drawn `ITextEntryControl` is exposed as a text field with caret and selection, but has no IME or dictation support; meters have no value; `IVKeyboardControl` isn't exposed.
 
 ## Key source files
 

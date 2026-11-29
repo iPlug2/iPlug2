@@ -328,6 +328,139 @@ void ITextEntryControl::OnEndAnimation()
     SetDirty(true);
 }
 
+int ITextEntryControl::CharLengthAt(int idx) const
+{
+  const int len = static_cast<int>(mEditString.size());
+  const bool isPair = idx + 1 < len && (mEditString[idx] & 0xFC00) == 0xD800 && (mEditString[idx + 1] & 0xFC00) == 0xDC00;
+
+  return isPair ? 2 : 1;
+}
+
+int ITextEntryControl::UTF16IdxToCharIdx(int idx) const
+{
+  const int len = static_cast<int>(mEditString.size());
+  int charIdx = 0;
+
+  for (int i = 0; i < idx && i < len; i += CharLengthAt(i))
+    charIdx++;
+
+  return charIdx;
+}
+
+int ITextEntryControl::CharIdxToUTF16Idx(int charIdx) const
+{
+  const int len = static_cast<int>(mEditString.size());
+  int idx = 0;
+
+  for (int i = 0; i < charIdx && idx < len; i++)
+    idx += CharLengthAt(idx);
+
+  return idx;
+}
+
+void ITextEntryControl::GetAccessibleNodes(IAccessibleNodeList& nodes)
+{
+  if (!mEditing || !GetUI())
+    return;
+
+  nodes.emplace_back();
+  IAccessibleNode& node = nodes.back();
+  node.role = EAccessibleRole::TextInput;
+  node.bounds = mRECT;
+  node.focusable = true;
+
+  // The text entry is named after the control (or the part of the control) that is being edited
+  if (IControl* pControl = GetUI()->GetControlInTextEntry())
+  {
+    const int valIdx = std::max(0, GetUI()->mTextEntryValIdx);
+    const IParam* pParam = pControl->GetParam(valIdx);
+
+    IAccessibleNodeList controlNodes;
+    pControl->GetAccessibleNodes(controlNodes);
+
+    // By default a control with multiple values has a parent node, followed by one node per value
+    const bool nodePerValue = pControl->NVals() > 1 && static_cast<int>(controlNodes.size()) > pControl->NVals();
+
+    if (nodePerValue)
+      node.label.Set(controlNodes[valIdx + 1].label.Get());
+    else if (!controlNodes.empty() && controlNodes[0].role != EAccessibleRole::Label) // The label of a Label is the text that is being edited
+      node.label.Set(controlNodes[0].label.Get());
+
+    if (!node.label.GetLength() && pParam)
+      node.label.Set(pParam->GetName());
+
+    // The units aren't part of the text that is edited
+    if (pParam && CStringHasContents(pParam->GetLabel()))
+      node.description.Set(pParam->GetLabel());
+  }
+
+  node.valueText.Set(UTF16ToUTF8String(mEditString).c_str());
+
+  const bool hasSelection = mEditState.select_start != mEditState.select_end;
+  node.textSelAnchor = UTF16IdxToCharIdx(hasSelection ? mEditState.select_start : mEditState.cursor);
+  node.textSelFocus = UTF16IdxToCharIdx(hasSelection ? mEditState.select_end : mEditState.cursor);
+
+  StbTexteditRow row;
+  Layout(&row, this, 0);
+  node.textBounds = IRECT(row.x0, mRECT.T + row.ymin, row.x1, mRECT.T + row.ymax);
+
+  const int len = std::min(static_cast<int>(mEditString.size()), mCharWidths.GetSize());
+
+  for (int i = 0; i < len;)
+  {
+    const int charLength = CharLengthAt(i);
+    float width = 0.f;
+
+    for (int j = 0; j < charLength && i < len; j++)
+      width += mCharWidths.Get()[i++];
+
+    node.textCharWidths.push_back(width);
+  }
+}
+
+bool ITextEntryControl::OnAccessibleTextAction(EAccessibleAction action, int nodeIdx, const char* str, int selAnchor, int selFocus)
+{
+  if (!mEditing)
+    return false;
+
+  switch (action)
+  {
+    case EAccessibleAction::SetTextSelection:
+    {
+      const int anchor = CharIdxToUTF16Idx(std::max(0, selAnchor));
+      const int focus = CharIdxToUTF16Idx(std::max(0, selFocus));
+
+      CallSTB([&]() {
+        mEditState.select_start = anchor;
+        mEditState.select_end = focus;
+        mEditState.cursor = focus;
+        mEditState.has_preferred_x = 0;
+      });
+      return true;
+    }
+    case EAccessibleAction::SetValue:
+    case EAccessibleAction::ReplaceSelectedText:
+    {
+      if (!str)
+        return false;
+
+      CallSTB([&]() {
+        if (action == EAccessibleAction::SetValue)
+        {
+          mEditState.select_start = 0;
+          mEditState.select_end = static_cast<int>(mEditString.length());
+        }
+
+        auto uText = UTF8ToUTF16String(str);
+        stb_textedit_paste(this, &mEditState, uText.data(), static_cast<int>(uText.size()));
+      });
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
 void ITextEntryControl::CopySelection()
 {
   if (mEditState.select_start != mEditState.select_end)

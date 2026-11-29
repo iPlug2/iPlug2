@@ -15,6 +15,7 @@
 #include "IGraphicsAccessibility.h"
 #include "IGraphics.h"
 #include "IControl.h"
+#include "ITextEntryControl.h"
 #include "IPlugPluginBase.h"
 
 #include <cstdlib>
@@ -42,6 +43,23 @@ accesskit_role ToAccessKitRole(EAccessibleRole role)
     case EAccessibleRole::Image:        return ACCESSKIT_ROLE_IMAGE;
     case EAccessibleRole::TextInput:    return ACCESSKIT_ROLE_TEXT_INPUT;
     default:                            return ACCESSKIT_ROLE_GENERIC_CONTAINER;
+  }
+}
+
+// The length in bytes of each character (Unicode code point) in a UTF-8 string
+void GetCharLengths(const char* str, std::vector<uint8_t>& lengths)
+{
+  lengths.clear();
+
+  const size_t nBytes = strlen(str);
+
+  for (size_t i = 0; i < nBytes;)
+  {
+    const unsigned char c = static_cast<unsigned char>(str[i]);
+    size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+    len = std::min(len, nBytes - i);
+    lengths.push_back(static_cast<uint8_t>(len));
+    i += len;
   }
 }
 } // namespace
@@ -73,16 +91,23 @@ uint32_t IGraphicsAccessibility::GetControlId(IControl* pControl)
 IControl* IGraphicsAccessibility::GetControlForNode(accesskit_node_id id, int& nodeIdx) const
 {
   const uint32_t controlId = static_cast<uint32_t>(id >> kNodeIdxBits);
-  nodeIdx = static_cast<int>(id & ((1 << kNodeIdxBits) - 1));
+  nodeIdx = static_cast<int>(id & (kTextRunBit - 1)); // A text run stands for the node that it belongs to
 
   for (auto& entry : mControlIds)
   {
     // The control may have been removed since the tree was last updated
-    if (entry.second == controlId && mGraphics.GetControlIdx(entry.first) >= 0)
+    if (entry.second == controlId && (mGraphics.GetControlIdx(entry.first) >= 0 || IsActiveTextEntry(entry.first)))
       return entry.first;
   }
 
   return nullptr;
+}
+
+bool IGraphicsAccessibility::IsActiveTextEntry(IControl* pControl) const
+{
+  ITextEntryControl* pTextEntry = mGraphics.GetTextEntryControl();
+
+  return pTextEntry && pControl == pTextEntry && pTextEntry->EditInProgress();
 }
 
 void IGraphicsAccessibility::BuildSnapshot(std::vector<Node>& nodes, accesskit_node_id& focus)
@@ -109,19 +134,12 @@ void IGraphicsAccessibility::BuildSnapshot(std::vector<Node>& nodes, accesskit_n
   std::unordered_map<IControl*, uint32_t> controlIds;
   IAccessibleNodeList controlNodeList;
 
-  for (int i = 0; i < nControls; i++)
-  {
-    IControl* pControl = mGraphics.GetControl(i);
-
-    // While a control is modal, only it and its children are exposed
-    if (pControl->IsHidden() || !mGraphics.ControlIsInModalScope(pControl))
-      continue;
-
+  auto addControl = [&](IControl* pControl) {
     controlNodeList.clear();
     pControl->GetAccessibleNodes(controlNodeList);
 
     if (controlNodeList.empty() || controlNodeList[0].role == EAccessibleRole::None)
-      continue;
+      return false;
 
     const uint32_t controlId = GetControlId(pControl);
     controlIds[pControl] = controlId;
@@ -142,26 +160,58 @@ void IGraphicsAccessibility::BuildSnapshot(std::vector<Node>& nodes, accesskit_n
 
     const size_t firstNode = nodes.size();
     const accesskit_node_id firstId = static_cast<accesskit_node_id>(controlId) << kNodeIdxBits;
-    const int nNodes = std::min(static_cast<int>(controlNodeList.size()), 1 << kNodeIdxBits);
+    const int nNodes = std::min(static_cast<int>(controlNodeList.size()), kMaxNodesPerControl);
 
     controlNodes[pControl] = firstNode;
     nodes[parentNode].children.push_back(firstId);
 
     for (int n = 0; n < nNodes; n++)
     {
+      const accesskit_node_id id = firstId | static_cast<accesskit_node_id>(n);
+      const IAccessibleNode& info = controlNodeList[n];
+
       nodes.emplace_back();
-      Node& node = nodes.back();
-      node.id = firstId | static_cast<accesskit_node_id>(n);
-      node.info = controlNodeList[n];
-      node.modal = n == 0 && pControl == pModal;
+      nodes.back().id = id;
+      nodes.back().info = info;
+      nodes.back().modal = n == 0 && pControl == pModal;
 
       if (n > 0)
-        nodes[firstNode].children.push_back(node.id);
+        nodes[firstNode].children.push_back(id);
 
       if (pControl == pFocus && n == focusNodeIdx)
-        focus = node.id;
+        focus = id;
+
+      if (info.IsEditableText())
+      {
+        // AccessKit reads the contents of a text field from a child node
+        nodes.back().children.push_back(id | kTextRunBit);
+        nodes.emplace_back();
+        Node& run = nodes.back();
+        run.id = id | kTextRunBit;
+        run.textRun = true;
+        run.info.valueText.Set(info.valueText.Get());
+        run.info.bounds = info.textBounds.Empty() ? info.bounds : info.textBounds;
+        run.info.textCharWidths = info.textCharWidths;
+      }
     }
+
+    return true;
+  };
+
+  for (int i = 0; i < nControls; i++)
+  {
+    IControl* pControl = mGraphics.GetControl(i);
+
+    // While a control is modal, only it and its children are exposed
+    if (!pControl->IsHidden() && mGraphics.ControlIsInModalScope(pControl))
+      addControl(pControl);
   }
+
+  // The IGraphics-drawn text entry is not in the main control stack. It has the focus for as long as it is being used
+  ITextEntryControl* pTextEntry = mGraphics.GetTextEntryControl();
+
+  if (IsActiveTextEntry(pTextEntry) && addControl(pTextEntry))
+    focus = nodes[controlNodes[pTextEntry]].id;
 
   // Forget controls that are no longer exposed, so that the map doesn't grow
   mControlIds.swap(controlIds);
@@ -171,6 +221,11 @@ accesskit_node* IGraphicsAccessibility::MakeNode(const Node& node) const
 {
   const IAccessibleNode& info = node.info;
   const bool isRoot = node.id == kRootId;
+
+  if (node.textRun)
+    return MakeTextRunNode(node);
+
+  const bool isEditableText = info.IsEditableText();
 
   accesskit_node* pNode = accesskit_node_new(isRoot ? ACCESSKIT_ROLE_WINDOW : ToAccessKitRole(info.role));
 
@@ -192,8 +247,23 @@ accesskit_node* IGraphicsAccessibility::MakeNode(const Node& node) const
     if (info.label.GetLength())
       accesskit_node_set_label(pNode, info.label.Get());
 
-    if (info.valueText.GetLength())
+    // The value of editable text is in its text run
+    if (info.valueText.GetLength() && !isEditableText)
       accesskit_node_set_value(pNode, info.valueText.Get());
+  }
+
+  if (isEditableText)
+  {
+    std::vector<uint8_t> charLengths;
+    GetCharLengths(info.valueText.Get(), charLengths);
+
+    const int nChars = static_cast<int>(charLengths.size());
+    const accesskit_node_id runId = node.id | kTextRunBit;
+
+    accesskit_text_selection selection;
+    selection.anchor = { runId, static_cast<size_t>(Clip(info.textSelAnchor, 0, nChars)) };
+    selection.focus = { runId, static_cast<size_t>(Clip(info.textSelFocus, 0, nChars)) };
+    accesskit_node_set_text_selection(pNode, selection);
   }
 
   if (info.description.GetLength())
@@ -244,9 +314,67 @@ accesskit_node* IGraphicsAccessibility::MakeNode(const Node& node) const
         accesskit_node_add_action(pNode, ACCESSKIT_ACTION_DECREMENT);
         accesskit_node_add_action(pNode, ACCESSKIT_ACTION_SET_VALUE);
         break;
+      case EAccessibleRole::TextInput:
+        if (isEditableText)
+        {
+          accesskit_node_add_action(pNode, ACCESSKIT_ACTION_SET_VALUE);
+          accesskit_node_add_action(pNode, ACCESSKIT_ACTION_REPLACE_SELECTED_TEXT);
+          accesskit_node_add_action(pNode, ACCESSKIT_ACTION_SET_TEXT_SELECTION);
+        }
+        break;
       default:
         break;
     }
+  }
+
+  return pNode;
+}
+
+accesskit_node* IGraphicsAccessibility::MakeTextRunNode(const Node& node) const
+{
+  const IAccessibleNode& info = node.info;
+  const char* str = info.valueText.Get();
+
+  accesskit_node* pNode = accesskit_node_new(ACCESSKIT_ROLE_TEXT_RUN);
+
+  accesskit_node_set_bounds(pNode, accesskit_rect { info.bounds.L, info.bounds.T, info.bounds.R, info.bounds.B });
+  accesskit_node_set_value(pNode, str);
+  accesskit_node_set_text_direction(pNode, ACCESSKIT_TEXT_DIRECTION_LEFT_TO_RIGHT);
+
+  std::vector<uint8_t> charLengths;
+  GetCharLengths(str, charLengths);
+  accesskit_node_set_character_lengths(pNode, charLengths.size(), charLengths.data());
+
+  // A word starts where whitespace is followed by something else, which is where ITextEntryControl stops when moving by word.
+  // The first character is implicitly the start of a word. Indices are 8-bit, so words can't be reported in the rest of a very long text
+  std::vector<uint8_t> wordStarts;
+  bool prevIsSpace = false;
+
+  for (size_t i = 0, byte = 0; i < charLengths.size() && i < 256; byte += charLengths[i++])
+  {
+    const bool isSpace = str[byte] == ' ' || str[byte] == '\t';
+
+    if (prevIsSpace && !isSpace)
+      wordStarts.push_back(static_cast<uint8_t>(i));
+
+    prevIsSpace = isSpace;
+  }
+
+  accesskit_node_set_word_starts(pNode, wordStarts.size(), wordStarts.data());
+
+  if (info.textCharWidths.size() == charLengths.size())
+  {
+    std::vector<float> positions(charLengths.size());
+    float position = 0.f;
+
+    for (size_t i = 0; i < positions.size(); i++)
+    {
+      positions[i] = position;
+      position += info.textCharWidths[i];
+    }
+
+    accesskit_node_set_character_positions(pNode, positions.size(), positions.data());
+    accesskit_node_set_character_widths(pNode, info.textCharWidths.size(), info.textCharWidths.data());
   }
 
   return pNode;
@@ -282,7 +410,7 @@ accesskit_tree_update* IGraphicsAccessibility::MakeUpdate(bool full)
       auto itr = prevNodes.find(node.id);
 
       // Nodes that were removed don't need to be listed, since they are no longer amongst the children of any node
-      if (itr == prevNodes.end() || itr->second->info != node.info || itr->second->children != node.children || itr->second->scale != node.scale || itr->second->modal != node.modal)
+      if (itr == prevNodes.end() || itr->second->info != node.info || itr->second->children != node.children || itr->second->scale != node.scale || itr->second->modal != node.modal || itr->second->textRun != node.textRun)
         accesskit_tree_update_push_node(pUpdate, node.id, MakeNode(node));
     }
   }
@@ -325,6 +453,14 @@ void IGraphicsAccessibility::ActionHandler(accesskit_action_request* pRequest, v
     {
       action.hasValue = true;
       action.value = std::atof(pRequest->data.value.value);
+      action.hasText = true;
+      action.text = pRequest->data.value.value;
+    }
+    else if (pRequest->data.value.tag == ACCESSKIT_ACTION_DATA_SET_TEXT_SELECTION)
+    {
+      // A node only has one text run, so the positions are positions in the text of the node
+      action.selAnchor = static_cast<int>(pRequest->data.value.set_text_selection.anchor.character_index);
+      action.selFocus = static_cast<int>(pRequest->data.value.set_text_selection.focus.character_index);
     }
   }
 
@@ -349,13 +485,20 @@ void IGraphicsAccessibility::ProcessActions()
     int nodeIdx = 0;
     IControl* pControl = GetControlForNode(action.target, nodeIdx);
 
-    if (!pControl || pControl->IsHidden() || pControl->IsDisabled() || !mGraphics.ControlIsInModalScope(pControl))
+    if (!pControl)
+      continue;
+
+    const bool isTextEntry = IsActiveTextEntry(pControl);
+
+    if (!isTextEntry && (pControl->IsHidden() || pControl->IsDisabled() || !mGraphics.ControlIsInModalScope(pControl)))
       continue;
 
     switch (action.action)
     {
       case ACCESSKIT_ACTION_FOCUS:
-        mGraphics.SetKeyboardFocus(pControl, nodeIdx);
+        // The text entry already has the focus, and can't be given the keyboard focus because it is not in the main control stack
+        if (!isTextEntry)
+          mGraphics.SetKeyboardFocus(pControl, nodeIdx);
         break;
       case ACCESSKIT_ACTION_CLICK:
         pControl->OnAccessibleAction(EAccessibleAction::Click, nodeIdx);
@@ -367,8 +510,17 @@ void IGraphicsAccessibility::ProcessActions()
         pControl->OnAccessibleAction(EAccessibleAction::Decrement, nodeIdx);
         break;
       case ACCESSKIT_ACTION_SET_VALUE:
+        if (action.hasText && pControl->OnAccessibleTextAction(EAccessibleAction::SetValue, nodeIdx, action.text.c_str(), -1, -1))
+          break;
         if (action.hasValue)
           pControl->OnAccessibleAction(EAccessibleAction::SetValue, nodeIdx, action.value);
+        break;
+      case ACCESSKIT_ACTION_REPLACE_SELECTED_TEXT:
+        if (action.hasText)
+          pControl->OnAccessibleTextAction(EAccessibleAction::ReplaceSelectedText, nodeIdx, action.text.c_str(), -1, -1);
+        break;
+      case ACCESSKIT_ACTION_SET_TEXT_SELECTION:
+        pControl->OnAccessibleTextAction(EAccessibleAction::SetTextSelection, nodeIdx, nullptr, action.selAnchor, action.selFocus);
         break;
       default:
         break;

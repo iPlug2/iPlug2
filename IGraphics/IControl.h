@@ -533,6 +533,16 @@ public:
    * @return \c true if the action was handled */
   virtual bool OnAccessibleAction(EAccessibleAction action, int nodeIdx = 0, double value = 1.);
 
+  /** Called when assistive technology wants to edit the text of a node that describes editable text \see IAccessibleNode::IsEditableText().
+   * @param action EAccessibleAction::SetValue to replace all of the text with \p str, EAccessibleAction::ReplaceSelectedText to replace the selection with \p str
+   * or EAccessibleAction::SetTextSelection to move the selection to \p selAnchor / \p selFocus
+   * @param nodeIdx The index of the node that the action should be performed on, in the list supplied by GetAccessibleNodes()
+   * @param str UTF-8 text for SetValue/ReplaceSelectedText, otherwise nullptr
+   * @param selAnchor For SetTextSelection, where the selection starts, in the units of IAccessibleNode::textSelAnchor
+   * @param selFocus For SetTextSelection, where the selection ends (the caret)
+   * @return \c true if the action was handled */
+  virtual bool OnAccessibleTextAction(EAccessibleAction action, int nodeIdx, const char* str, int selAnchor, int selFocus) { return false; }
+
   /** Set the role that the control reports to assistive technology. Most of the base controls set a suitable role, so this is usually only needed for custom controls
    * @param role The role
    * @return Ptr to this control, for chaining */
