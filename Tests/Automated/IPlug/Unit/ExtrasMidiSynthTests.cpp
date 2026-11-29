@@ -1008,7 +1008,7 @@ TEST_CASE("MidiSynth: MPE mode gives each member channel its own expression", "[
     rig.ChannelPressure(64, 2);
     rig.Render(64);
     REQUIRE(pChannel2->Pressure() == Approx(96. / 127.));
-    REQUIRE(pChannel1->Pressure() == Approx(1.));
+    REQUIRE(pChannel1->Pressure() == Approx(159. / 127.));
   }
 
   SECTION("timbre (CC74)")
@@ -1022,7 +1022,7 @@ TEST_CASE("MidiSynth: MPE mode gives each member channel its own expression", "[
     rig.CC(IMidiMsg::kCutoffFrequency, 40, 1);
     rig.Render(64);
     REQUIRE(pChannel1->Timbre() == Approx(60. / 127.));
-    REQUIRE(pChannel2->Timbre() == Approx(1.));
+    REQUIRE(pChannel2->Timbre() == Approx(147. / 127.));
   }
 
   SECTION("polyphonic aftertouch is ignored")
@@ -1058,6 +1058,58 @@ TEST_CASE("MidiSynth: MPE mode gives each member channel its own expression", "[
     rig.Render(64);
     REQUIRE(rig.NumBusy() == 0);
   }
+}
+
+// a message on the master channel changes the notes that are already sounding, without waiting for the next
+// message on their member channels
+TEST_CASE("MidiSynth: MPE master channel pitch bend, pressure and timbre reach the sounding notes of the zone", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(2);
+  GateVoice upperVoice;
+  rig.mSynth.AddVoice(&upperVoice, 1);
+
+  // lower zone with 7 member channels, upper zone with 7 member channels
+  rig.RPN(6, 7, 0);
+  rig.RPN(6, 7, 15);
+  rig.NoteOn(60, 127, 0, 1);
+  rig.NoteOn(64, 127, 0, 2);
+  rig.NoteOn(67, 127, 0, 14);
+  rig.Render(64);
+  GateVoice* pChannel1 = rig.VoiceForKey(60);
+  GateVoice* pChannel2 = rig.VoiceForKey(64);
+  REQUIRE(upperVoice.GetBusy());
+
+  // the lower master channel: 2 semitones, for the notes of the lower zone only
+  rig.PitchWheel(1., 0);
+  rig.ChannelPressure(64, 0);
+  rig.CC(IMidiMsg::kCutoffFrequency, 127, 0);
+  rig.Render(64);
+  REQUIRE(pChannel1->Bend() == Approx(2. / 12.).margin(1e-3));
+  REQUIRE(pChannel2->Bend() == Approx(2. / 12.).margin(1e-3));
+  REQUIRE(pChannel1->Pressure() == Approx(64. / 127.));
+  REQUIRE(pChannel2->Pressure() == Approx(64. / 127.));
+  REQUIRE(pChannel1->Timbre() == Approx(1.));
+  REQUIRE(pChannel2->Timbre() == Approx(1.));
+  REQUIRE(upperVoice.Bend() == 0.);
+  REQUIRE(upperVoice.Pressure() == 0.);
+  REQUIRE(upperVoice.Timbre() == 0.);
+
+  // a member channel's own bend is kept when the master channel's changes
+  rig.PitchWheel(0.25, 2);
+  rig.Render(64);
+  REQUIRE(pChannel2->Bend() == Approx(1. + 2. / 12.).margin(1e-3));
+
+  rig.PitchWheel(0., 0);
+  rig.Render(64);
+  REQUIRE(pChannel1->Bend() == Approx(0.).margin(1e-6));
+  REQUIRE(pChannel2->Bend() == Approx(1.).margin(1e-3));
+
+  // the upper master channel
+  rig.PitchWheel(-1., 15);
+  rig.Render(64);
+  REQUIRE(upperVoice.Bend() == Approx(-2. / 12.).margin(1e-3));
+  REQUIRE(pChannel1->Bend() == Approx(0.).margin(1e-6));
+  REQUIRE(pChannel2->Bend() == Approx(1.).margin(1e-3));
 }
 
 TEST_CASE("MidiSynth: MPE mode is left by setting the zone to no channels", "[unit][extras][synth][midisynth]")
