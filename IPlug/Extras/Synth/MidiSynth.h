@@ -192,6 +192,7 @@ private:
   VoiceInputEvent MidiMessageToEventMPE(const IMidiMsg& msg);
   VoiceInputEvent MidiMessageToEvent(const IMidiMsg& msg);
   void HandleRPN(IMidiMsg msg);
+  void AddNoteOnExpressionEvents(const VoiceInputEvent& noteOn);
 
   // basic MIDI data
   VoiceAllocator mVoiceAllocator;
