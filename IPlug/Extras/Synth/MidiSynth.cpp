@@ -208,8 +208,15 @@ VoiceInputEvent MidiSynth::MidiMessageToEventMPE(const IMidiMsg& msg)
     // affects all voices within the zone. Program changes sent to member channels are ignored.
     case IMidiMsg::kProgramChange:
     {
-      if(IsMasterChannel(event.mAddress.mChannel))
+      // IsMasterChannel() and MasterZoneFor() don't know which zones exist: channels 0 and 15 are only master
+      // channels if their zone is active, otherwise they can be member channels of the other zone
+      const bool isLowerZoneMaster = mMPELowerZoneChannels && event.mAddress.mChannel == kMPELowerZoneMasterChannel;
+      const bool isUpperZoneMaster = mMPEUpperZoneChannels && event.mAddress.mChannel == kMPEUpperZoneMasterChannel;
+
+      if(isLowerZoneMaster || isUpperZoneMaster)
       {
+        event.mAddress.mZone = isUpperZoneMaster ? 1 : 0;
+        event.mAddress.mFlags = kVoicesAll;
         event.mAction = kProgramChangeAction;
         event.mControllerNumber = msg.Program();
         break;
@@ -290,7 +297,7 @@ void MidiSynth::AddNoteOnExpressionEvents(const VoiceInputEvent& noteOn)
     timbre += masterState.timbre;
   }
 
-  // sent after the note on, so they are addressed to the voice, or voices, that the note was given
+  // immediate events go to the voice, or voices, that the note on before them was given
   VoiceInputEvent event{};
   event.mAddress = noteOn.mAddress;
   event.mSampleOffset = noteOn.mSampleOffset;

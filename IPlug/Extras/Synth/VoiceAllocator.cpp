@@ -208,7 +208,8 @@ void VoiceAllocator::ProcessEvents(int blockSize, int64_t sampleTime)
   {
     VoiceInputEvent event;
     mInputQueue.Pop(event);
-    VoiceAllocator::VoiceBitsArray voices = VoicesMatchingAddress(event.mAddress);
+    // an immediate event is for the voices of the note on before it: another voice may be playing the same key on the same channel
+    VoiceAllocator::VoiceBitsArray voices = event.mImmediate ? mNoteOnVoices : VoicesMatchingAddress(event.mAddress);
 
     switch(event.mAction)
     {
@@ -423,6 +424,8 @@ void VoiceAllocator::NoteOn(VoiceInputEvent e, int64_t sampleTime)
   float velocity = e.mValue;
   float pitch = mKeyToPitchFn(key + static_cast<int>(mPitchOffset));
 
+  mNoteOnVoices.reset();
+
   switch(mPolyMode)
   {
     case kPolyModeMono:
@@ -431,7 +434,8 @@ void VoiceAllocator::NoteOn(VoiceInputEvent e, int64_t sampleTime)
       bool retrig = false;
 
       // trigger all voices in zone
-      StartVoices(VoicesMatchingAddress({e.mAddress.mZone, kAllChannels, kAllKeys, 0}), channel, key, pitch, velocity, offset, sampleTime, retrig);
+      mNoteOnVoices = VoicesMatchingAddress({e.mAddress.mZone, kAllChannels, kAllKeys, 0});
+      StartVoices(mNoteOnVoices, channel, key, pitch, velocity, offset, sampleTime, retrig);
 
       // in mono modes only ever 1 sustained note
       mSustainedNotes.clear();
@@ -453,6 +457,7 @@ void VoiceAllocator::NoteOn(VoiceInputEvent e, int64_t sampleTime)
       {
         bool retrig = false;
         StartVoice(i, channel, key, pitch, velocity, offset, sampleTime, retrig);
+        mNoteOnVoices[i] = true;
       }
       break;
     }
