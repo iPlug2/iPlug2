@@ -62,7 +62,8 @@ IPlugInstrument::IPlugInstrument(const InstanceInfo& info)
     
     pGraphics->AttachControl(new IVGroupControl("LFO", "LFO", 10.f, 20.f, 10.f, 10.f));
 
-    // The synth is also put in MPE mode, and taken out of it, by an MPE Configuration Message, so the display shows the mode it is really in
+    // The synth is also put in MPE mode, and taken out of it, by an MPE Configuration Message. The display shows the mode it is
+    // really in, and OnIdle() makes the parameter follow it
     const IRECT mpePanel = b.GetGridCell(0, 2, 2).GetReducedFromTop(lfoPanel.H() + 20.f).GetReducedFromBottom(10.f);
     pGraphics->AttachControl(new IVToggleControl(mpePanel.GetFromLeft(60.f).GetCentredInside(60.f, 50.f), kParamMPE, "MPE", DEFAULT_STYLE.WithShowValue(false), "OFF", "ON"));
     pGraphics->AttachControl(new IPlugInstrumentMPEDisplay(mpePanel.GetReducedFromLeft(70.f)), kCtrlTagMPEDisplay);
@@ -118,6 +119,24 @@ void IPlugInstrument::OnIdle()
   mMeterSender.TransmitData(*this);
   mLFOVisSender.TransmitData(*this);
   mDisplaySender.TransmitData(*this);
+
+  // An MPE Configuration Message puts the synth in MPE mode, or takes it out of it, without the MPE parameter changing.
+  // When that happens, set the parameter to the mode the synth is in, so that the button and the host show it.
+  const bool synthIsMPE = mDisplaySender.GetLastData().vals[0].mpe;
+
+  if (synthIsMPE != mSynthWasMPE)
+  {
+    mSynthWasMPE = synthIsMPE;
+
+    if (GetParam(kParamMPE)->Bool() != synthIsMPE)
+    {
+      const double value = synthIsMPE ? 1. : 0.;
+      BeginInformHostOfParamChangeFromUI(kParamMPE);
+      SendParameterValueFromUI(kParamMPE, value);
+      EndInformHostOfParamChangeFromUI(kParamMPE);
+      SendParameterValueFromDelegate(kParamMPE, value, true);
+    }
+  }
 }
 
 void IPlugInstrument::OnReset()

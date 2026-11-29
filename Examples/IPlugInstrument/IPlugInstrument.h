@@ -65,5 +65,6 @@ private:
   ISender<1> mLFOVisSender;
   IPlugInstrumentDisplaySender mDisplaySender;
   int mSamplesSinceDisplayUpdate = 0;
+  bool mSynthWasMPE = false;
 #endif
 };

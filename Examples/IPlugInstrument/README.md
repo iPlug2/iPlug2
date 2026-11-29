@@ -4,7 +4,8 @@ A basic MPE capable synthesier plug-in with IGraphics GUI
 ## MPE
 
 The synth goes into MPE mode when the MPE parameter is switched on (a lower zone with 15 member channels), or when it gets an
-MPE Configuration Message (RPN 6 on channel 1 or 16), and the display under the LFO shows the zones it has. Each sounding voice
+MPE Configuration Message (RPN 6 on channel 1 or 16). The parameter follows the mode the synth is in, and the display under
+the LFO shows the zones it has. Each sounding voice
 is a dot on that display, labelled with its MIDI channel: per-note pitch bend moves the dot sideways, timbre (CC74) moves it up
 and pressure makes it bigger. What you hear follows: pressure raises the level of the note and timbre adds its third harmonic.
 

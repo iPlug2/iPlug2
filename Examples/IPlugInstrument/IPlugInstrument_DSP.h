@@ -161,7 +161,8 @@ public:
     // MPE mode is changed here, rather than in SetParam(), because the synth reads its zones while it processes MIDI
     const int mpeRequest = mMPERequest.exchange(kMPENoRequest);
 
-    if (mpeRequest == kMPEOn)
+    // Only if the mode has to change: the zones may have been set up by an MPE Configuration Message, and should then be left alone
+    if (mpeRequest == kMPEOn && !mSynth.IsMPEMode())
       mSynth.InitBasicMPE();
     else if (mpeRequest == kMPEOff && mSynth.IsMPEMode())
       mSynth.ExitMPE();

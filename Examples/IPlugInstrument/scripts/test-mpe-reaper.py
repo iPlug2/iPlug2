@@ -63,6 +63,21 @@ FX_CHUNKS = {
 }
 
 
+# A ReaScript that plays the project from the start. When REAPER runs it at launch, it may not be ready to play yet,
+# so the script tries again until the transport is playing.
+PLAY_SCRIPT = """local t0 = reaper.time_precise()
+local function play()
+  if reaper.GetPlayState() & 1 == 1 then return end
+  if reaper.time_precise() - t0 > 1 and reaper.Audio_IsRunning() == 1 then
+    reaper.SetEditCurPos(0, true, false)
+    reaper.OnPlayButton()
+  end
+  if reaper.time_precise() - t0 < 20 then reaper.defer(play) end
+end
+play()
+"""
+
+
 def note_freq(note):
   return 440. * 2. ** ((note - 69) / 12.)
 
@@ -433,7 +448,7 @@ def main():
     rpp_path = demo_dir / f"mpe-demo-{fmt}.rpp"
     lua_path = demo_dir / "play.lua"
     rpp_path.write_text(make_project(fmt, [demo], demo_dir / "mpe-demo.wav", length_ms, show_fx=True))
-    lua_path.write_text("reaper.SetEditCurPos(0, true, false)\nreaper.OnPlayButton()\n")
+    lua_path.write_text(PLAY_SCRIPT)
     # REAPER opens the project, then runs the script, which starts playback
     subprocess.Popen([args.reaper, "-nosplash", str(rpp_path), str(lua_path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f"Playing {rpp_path} in REAPER")
