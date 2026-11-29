@@ -1236,6 +1236,65 @@ TEST_CASE("MidiSynth: MPE mode is left by setting the zone to no channels", "[un
   REQUIRE(pVoice->Bend() == Approx(-1.).margin(1e-6));
 }
 
+// With 15 member channels in a zone, the master channel of the other zone is a member channel
+TEST_CASE("MidiSynth: MPE channels 0 and 15 are member channels when the other zone has all the channels", "[unit][extras][synth][midisynth]")
+{
+  SECTION("channel 15 in a lower zone")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+    rig.NoteOn(60, 127, 0, 15);
+    rig.NoteOn(64, 127, 0, 1);
+    rig.Render(64);
+    GateVoice* pChannel15 = rig.VoiceForKey(60);
+    GateVoice* pChannel1 = rig.VoiceForKey(64);
+
+    // a member channel has a pitch bend range of 48 semitones
+    rig.PitchWheel(0.25, 15);
+    rig.ChannelPressure(127, 15);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 15);
+    rig.Render(64);
+    REQUIRE(pChannel15->Bend() == Approx(1.).margin(1e-3));
+    REQUIRE(pChannel15->Pressure() == Approx(1.));
+    REQUIRE(pChannel15->Timbre() == Approx(1.));
+    REQUIRE(pChannel1->Bend() == 0.);
+    REQUIRE(pChannel1->Pressure() == 0.);
+    REQUIRE(pChannel1->Timbre() == 0.);
+
+    // and gets the values of the zone's master channel, 0
+    rig.PitchWheel(1., 0);
+    rig.Render(64);
+    REQUIRE(pChannel15->Bend() == Approx(1. + 2. / 12.).margin(1e-3));
+    REQUIRE(pChannel1->Bend() == Approx(2. / 12.).margin(1e-3));
+  }
+
+  SECTION("channel 0 in an upper zone")
+  {
+    // the voices of the upper zone are in zone 1
+    Rig rig(2, VoiceAllocator::kPolyModePoly, 1);
+    rig.RPN(6, 15, 15);
+    rig.NoteOn(60, 127, 0, 0);
+    rig.NoteOn(64, 127, 0, 14);
+    rig.Render(64);
+    REQUIRE(rig.NumBusy() == 2);
+    GateVoice* pChannel0 = rig.VoiceForKey(60);
+    GateVoice* pChannel14 = rig.VoiceForKey(64);
+
+    rig.PitchWheel(0.25, 0);
+    rig.ChannelPressure(127, 0);
+    rig.Render(64);
+    REQUIRE(pChannel0->Bend() == Approx(1.).margin(1e-3));
+    REQUIRE(pChannel0->Pressure() == Approx(1.));
+    REQUIRE(pChannel14->Bend() == 0.);
+    REQUIRE(pChannel14->Pressure() == 0.);
+
+    rig.PitchWheel(1., 15);
+    rig.Render(64);
+    REQUIRE(pChannel0->Bend() == Approx(1. + 2. / 12.).margin(1e-3));
+    REQUIRE(pChannel14->Bend() == Approx(2. / 12.).margin(1e-3));
+  }
+}
+
 TEST_CASE("MidiSynth: SetPitchBendRange is remembered across MPE mode", "[unit][extras][synth][midisynth]")
 {
   Rig rig(2);

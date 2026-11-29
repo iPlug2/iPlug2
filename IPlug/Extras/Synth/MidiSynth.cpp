@@ -170,7 +170,7 @@ VoiceInputEvent MidiSynth::MidiMessageToEventMPE(const IMidiMsg& msg)
     // each channel stores its own value. What a voice gets is the value of its member channel plus that of the zone's master channel
     mChannelStates[event.mAddress.mChannel].*pChannelValue = event.mValue;
 
-    if(IsMasterChannel(event.mAddress.mChannel))
+    if(IsMasterChannelOfZone(event.mAddress.mChannel))
     {
       // the master channel's value applies to every note of its zone, so send the new sum to the voices of each member channel
       const bool isUpperZone = event.mAddress.mChannel == kMPEUpperZoneMasterChannel;
@@ -281,7 +281,7 @@ void MidiSynth::AddNoteOnExpressionEvents(const VoiceInputEvent& noteOn)
   float pressure = state.pressure;
   float timbre = state.timbre;
 
-  if(mMPEMode && !IsMasterChannel(channel))
+  if(mMPEMode && !IsMasterChannelOfZone(channel))
   {
     // in MPE mode the values of the zone's master channel are added to those of the member channels
     const ChannelState& masterState = mChannelStates[MasterChannelFor(channel)];
