@@ -1222,6 +1222,43 @@ TEST_CASE("MidiSynth: MPE master channel pitch bend, pressure and timbre reach t
   REQUIRE(pChannel2->Bend() == Approx(1.).margin(1e-3));
 }
 
+// The voice allocator's event queue holds 1024 events, and a message on a master channel is for every member channel
+// of its zone. Many of them in one block must not fill the queue, or the events after them are lost.
+TEST_CASE("MidiSynth: a burst of MPE master channel messages does not lose the messages after it", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(2);
+  rig.mSynth.InitBasicMPE();
+  rig.NoteOn(60, 127, 0, 1);
+  rig.NoteOn(64, 127, 0, 2);
+  rig.Render(64);
+  GateVoice* pChannel1 = rig.VoiceForKey(60);
+  GateVoice* pChannel2 = rig.VoiceForKey(64);
+  const int releases1 = pChannel1->mReleases;
+  const int releases2 = pChannel2->mReleases;
+
+  for (int i = 0; i < 200; i++)
+  {
+    rig.PitchWheel(i / 200., 0);
+    rig.ChannelPressure(i % 128, 0);
+    rig.CC(IMidiMsg::kCutoffFrequency, i % 128, 0);
+  }
+
+  rig.PitchWheel(1., 0);
+  rig.ChannelPressure(64, 0);
+  rig.CC(IMidiMsg::kCutoffFrequency, 127, 0);
+  rig.NoteOff(60, 0, 1);
+  rig.Render(64);
+
+  // the note off after the burst arrived
+  REQUIRE(pChannel1->mReleases == releases1 + 1);
+  REQUIRE(pChannel2->mReleases == releases2);
+
+  // and the voices have the last values
+  REQUIRE(pChannel2->Bend() == Approx(2. / 12.).margin(1e-3));
+  REQUIRE(pChannel2->Pressure() == Approx(64. / 127.));
+  REQUIRE(pChannel2->Timbre() == Approx(1.));
+}
+
 TEST_CASE("MidiSynth: MPE mode is left by setting the zone to no channels", "[unit][extras][synth][midisynth]")
 {
   Rig rig(2);
