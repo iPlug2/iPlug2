@@ -195,6 +195,7 @@ private:
   VoiceInputEvent MidiMessageToEvent(const IMidiMsg& msg);
   void HandleRPN(IMidiMsg msg);
   void AddNoteOnExpressionEvents(const VoiceInputEvent& noteOn);
+  void AddMasterChannelEvents();
 
   // basic MIDI data
   VoiceAllocator mVoiceAllocator;
@@ -212,6 +213,10 @@ private:
   // the synth will startup in basic MIDI mode. When an MPE Zone setup message is received, MPE mode is entered.
   // To leave MPE mode, use RPNs to set all MPE zone channel counts to 0 as per the MPE spec.
   bool mMPEMode{false};
+
+  // which of a master channel's values changed since the voices of its zone were last sent them, for the lower and the upper zone
+  enum EMasterExpression { kMasterPitchBend = 0, kMasterPressure, kMasterTimbre, kNumMasterExpressions };
+  bool mMasterExpressionChanged[2][kNumMasterExpressions]{};
 
   // MPE state - channels in zone including master channels.
   int mMPELowerZoneChannels{0};
