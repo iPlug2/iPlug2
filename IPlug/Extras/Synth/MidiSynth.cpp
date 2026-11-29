@@ -397,8 +397,8 @@ void MidiSynth::SetMPEZones(int channel, int nChans)
   else
     SetPitchBendRange(mNonMPEPitchBendRange);
   
-  std::cout << "MPE mode: " << (mMPEMode ? "ON" : "OFF") << "\n";
-  std::cout << "MPE channels: \n    lo: " << mMPELowerZoneChannels << " hi " << mMPEUpperZoneChannels << "\n";
+  DBGMSG("MPE mode: %s\n", mMPEMode ? "ON" : "OFF");
+  DBGMSG("MPE channels: \n    lo: %i hi %i\n", mMPELowerZoneChannels, mMPEUpperZoneChannels);
 }
 
 void MidiSynth::SetChannelPitchBendRange(int channelParam, int rangeParam)
@@ -467,7 +467,7 @@ void MidiSynth::HandleRPN(IMidiMsg msg)
       {
         value = state.valueMSB&0xFF;
       }
-      std::cout << "RPN received: channel " << channel << ", param " << param << ", value " << value << "\n";
+      DBGMSG("RPN received: channel %i, param %i, value %i\n", channel, param, value);
       switch(param)
       {
         case 0: // RPN 0 : pitch bend range
