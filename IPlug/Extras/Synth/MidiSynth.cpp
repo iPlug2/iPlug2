@@ -143,47 +143,53 @@ VoiceInputEvent MidiSynth::MidiMessageToEventMPE(const IMidiMsg& msg)
   bool isTimbre = (status == IMidiMsg::kControlChange) && (msg.ControlChangeIdx() == IMidiMsg::kCutoffFrequency);
   if(isPitchBend || isChannelPressure || isTimbre)
   {
-    float* pChannelDestValue{};
-    float masterChannelStoredValue{};
+    float ChannelState::* pChannelValue{};
     if(isPitchBend)
     {
       event.mAction = kPitchBendAction;
       float bendRange = mChannelStates[event.mAddress.mChannel].pitchBendRange;
       event.mValue = static_cast<float>(msg.PitchWheel()) * bendRange / 12.f;
-
-      pChannelDestValue = &(mChannelStates[event.mAddress.mChannel].pitchBend);
-      masterChannelStoredValue = mChannelStates[MasterChannelFor(event.mAddress.mChannel)].pitchBend;
+      pChannelValue = &ChannelState::pitchBend;
     }
     else if(isChannelPressure)
     {
       event.mAction = kPressureAction;
       event.mValue = mAfterTouchLUT[msg.ChannelAfterTouch()];
-      pChannelDestValue = &(mChannelStates[event.mAddress.mChannel].pressure);
-      masterChannelStoredValue = mChannelStates[MasterChannelFor(event.mAddress.mChannel)].pressure;
+      pChannelValue = &ChannelState::pressure;
     }
     else if(isTimbre)
     {
       event.mAction = kTimbreAction;
       event.mValue = static_cast<float>(msg.ControlChange(msg.ControlChangeIdx()));
-      pChannelDestValue = &(mChannelStates[event.mAddress.mChannel].timbre);
-      masterChannelStoredValue = mChannelStates[MasterChannelFor(event.mAddress.mChannel)].timbre;
+      pChannelValue = &ChannelState::timbre;
     }
+
+    // each channel stores its own value. What a voice gets is the value of its member channel plus that of the zone's master channel
+    mChannelStates[event.mAddress.mChannel].*pChannelValue = event.mValue;
 
     if(IsMasterChannel(event.mAddress.mChannel))
     {
-      // store value in master channel
-      *pChannelDestValue = event.mValue;
+      // the master channel's value applies to every note of its zone, so send the new sum to the voices of each member channel
+      const bool isUpperZone = event.mAddress.mChannel == kMPEUpperZoneMasterChannel;
+      const int firstMember = isUpperZone ? UpperZoneStart() : LowerZoneStart();
+      const int lastMember = isUpperZone ? UpperZoneEnd() : LowerZoneEnd();
 
-      // no action needed
+      for(int channel = firstMember; channel <= lastMember; ++channel)
+      {
+        VoiceInputEvent memberEvent = event;
+        memberEvent.mAddress.mZone = isUpperZone ? 1 : 0;
+        memberEvent.mAddress.mChannel = channel;
+        memberEvent.mValue = mChannelStates[channel].*pChannelValue + event.mValue;
+        mVoiceAllocator.AddEvent(memberEvent);
+      }
+
+      // no action needed for the master channel itself
       event.mAction = kNullAction;
     }
     else
     {
       // add stored master channel value to event value
-      event.mValue += masterChannelStoredValue;
-
-      // store sum in member channel
-      *pChannelDestValue = event.mValue;
+      event.mValue += mChannelStates[MasterChannelFor(event.mAddress.mChannel)].*pChannelValue;
     }
     return event;
   }
