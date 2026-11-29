@@ -33,7 +33,7 @@ struct IPlugInstrumentDisplayData
   std::array<IPlugInstrumentVoiceState, kMaxDisplayVoices> voices;
 };
 
-using IPlugInstrumentDisplaySender = iplug::ISender<1, 64, IPlugInstrumentDisplayData>;
+using IPlugInstrumentDisplaySender = iplug::ISender<1, 8, IPlugInstrumentDisplayData>;
 
 #if IPLUG_EDITOR
 
@@ -65,7 +65,7 @@ public:
     {
       if (note % 12 == 0)
       {
-        const float x = NoteToX(plot, static_cast<float>(note));
+        const float x = _NoteToX(plot, static_cast<float>(note));
         g.DrawVerticalLine(COLOR_WHITE.WithOpacity(0.2f), plot, (x - plot.L) / plot.W());
       }
     }
@@ -87,7 +87,7 @@ public:
         continue;
 
       const float radius = kMinRadius + iplug::Clip(voice.pressure, 0.f, 1.f) * (kMaxRadius - kMinRadius);
-      const float x = NoteToX(plot, voice.note);
+      const float x = _NoteToX(plot, voice.note);
       const float y = plot.B - kMaxRadius - iplug::Clip(voice.timbre, 0.f, 1.f) * (plot.H() - 2.f * kMaxRadius);
       const IColor color = voice.zone == 0 ? COLOR_ORANGE : COLOR_GREEN;
 
@@ -112,7 +112,7 @@ public:
   }
 
 private:
-  float NoteToX(const iplug::igraphics::IRECT& plot, float note) const
+  float _NoteToX(const iplug::igraphics::IRECT& plot, float note) const
   {
     const float frac = iplug::Clip((note - mMinNote) / static_cast<float>(mMaxNote - mMinNote), 0.f, 1.f);
     return plot.L + kMaxRadius + frac * (plot.W() - 2.f * kMaxRadius);

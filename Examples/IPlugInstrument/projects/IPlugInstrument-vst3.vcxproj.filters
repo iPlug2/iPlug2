@@ -377,6 +377,7 @@
       <Filter>IPlug</Filter>
     </ClInclude>
     <ClInclude Include="..\IPlugInstrument_DSP.h" />
+    <ClInclude Include="..\IPlugInstrument_MPEDisplay.h" />
   </ItemGroup>
   <ItemGroup>
     <Filter Include="resources">

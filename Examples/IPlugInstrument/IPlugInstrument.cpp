@@ -122,6 +122,7 @@ void IPlugInstrument::OnIdle()
 
   // An MPE Configuration Message puts the synth in MPE mode, or takes it out of it, without the MPE parameter changing.
   // When that happens, set the parameter to the mode the synth is in, so that the button and the host show it.
+  // This is as timely as OnIdle(), which some hosts only call while the plug-in's UI is open.
   const IPlugInstrumentDisplayData displayData = mDisplaySender.GetLastData().vals[0];
   const bool synthIsMPE = displayData.mpe;
   mHasMPEZone[0] = displayData.lowerZoneChannels > 0;
@@ -135,8 +136,10 @@ void IPlugInstrument::OnIdle()
     {
       const double value = synthIsMPE ? 1. : 0.;
       BeginInformHostOfParamChangeFromUI(kParamMPE);
+      // sets the parameter and tells the host. It also calls OnParamChange(), which asks the synth for the mode it is already in
       SendParameterValueFromUI(kParamMPE, value);
       EndInformHostOfParamChangeFromUI(kParamMPE);
+      // and this updates the button
       SendParameterValueFromDelegate(kParamMPE, value, true);
     }
   }
@@ -197,6 +200,7 @@ void IPlugInstrument::OnParamChangeUI(int paramIdx, EParamSource source)
 
 void IPlugInstrument::SendMidiMsgFromDelegate(const IMidiMsg& msg)
 {
+  // This sends MIDI to the controls of the UI, on the main thread: it does not affect the synth or the plug-in's MIDI output.
   // In MPE mode each note has its own pitch bend, on its own member channel, which the MPE display shows. The pitch bend
   // wheel is for the pitch bend of a whole zone, so it only gets the pitch bend of the zones' master channels.
   if (msg.StatusMsg() == IMidiMsg::kPitchWheel && (mHasMPEZone[0] || mHasMPEZone[1]))

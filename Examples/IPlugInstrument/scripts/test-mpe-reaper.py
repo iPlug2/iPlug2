@@ -33,7 +33,10 @@ import tempfile
 import wave
 from pathlib import Path
 
-import numpy as np
+try:
+  import numpy as np
+except ImportError:
+  sys.exit("This script needs numpy: pip install numpy")
 
 SAMPLE_RATE = 48000
 CASE_LENGTH = 3.0  # seconds given to each test case on the timeline
@@ -50,7 +53,8 @@ MPE_MASTER_BEND_RANGE = 2
 VELOCITY = 64
 LEVEL = VELOCITY / 127 * SUSTAIN  # the level of the fundamental of a sustaining note
 
-# The FX chunks of a REAPER project, for a plug-in that starts with its default state.
+# The FX chunks of a REAPER project, for a plug-in that starts with its default state. The IDs in them follow from
+# PLUG_UNIQUE_ID, PLUG_MFR_ID and the bundle names in config.h: REAPER lists them in reaper-vstplugins*.ini and reaper-clap-*.ini.
 # REAPER does not process a VST3 plug-in whose chunk lacks REAPER's own header: the plug-in's ID, a magic number,
 # the number of inputs (0) and outputs (2), a pin mapping for each of them, the size of the plug-in's state (none) and a footer.
 VST3_ID = 235301727
@@ -503,7 +507,7 @@ def main():
 
   n_total = len(cases) * len(args.formats)
   print(f"\n{n_total - n_failed} of {n_total} passed")
-  return n_failed
+  return min(n_failed, 255)
 
 
 if __name__ == "__main__":

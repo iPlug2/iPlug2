@@ -6,7 +6,9 @@
 #include "Smoothers.h"
 #include "LFO.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cassert>
 
 using namespace iplug;
 
@@ -86,6 +88,7 @@ public:
       state.busy = GetBusy();
       state.zone = mZone;
       state.channel = mChannel;
+      // without the LFO, which modulates the pitch of every voice alike
       state.note = static_cast<float>(69. + 12. * (mInputs[kVoiceControlPitch].endValue + mInputs[kVoiceControlPitchBend].endValue));
       state.pressure = static_cast<float>(mInputs[kVoiceControlPressure].endValue);
       state.timbre = static_cast<float>(mInputs[kVoiceControlTimbre].endValue);
@@ -204,7 +207,7 @@ public:
     data.mpe = mSynth.IsMPEMode();
     data.lowerZoneChannels = mSynth.NMPEMemberChannels(false);
     data.upperZoneChannels = mSynth.NMPEMemberChannels(true);
-    data.nVoices = static_cast<int>(mSynth.NVoices());
+    data.nVoices = std::min(static_cast<int>(mSynth.NVoices()), kMaxDisplayVoices);
 
     for (int v = 0; v < data.nVoices; v++)
       static_cast<Voice*>(mSynth.GetVoice(v))->GetState(data.voices[v]);
