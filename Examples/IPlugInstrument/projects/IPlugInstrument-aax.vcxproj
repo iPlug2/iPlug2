@@ -499,6 +499,7 @@
     <ClInclude Include="..\config.h" />
     <ClInclude Include="..\IPlugInstrument.h" />
     <ClInclude Include="..\IPlugInstrument_DSP.h" />
+    <ClInclude Include="..\IPlugInstrument_MPEDisplay.h" />
     <ClInclude Include="..\resources\resource.h" />
   </ItemGroup>
   <ItemGroup>

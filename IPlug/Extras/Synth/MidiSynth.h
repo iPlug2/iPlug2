@@ -65,9 +65,30 @@ public:
     mVoicesAreActive = active;
   }
   
+  /** Enter MPE mode with a lower zone that uses all 15 member channels, as if an MPE Configuration Message had been received.
+   * Like such a message, this releases the notes that are sounding. Call it on the audio thread, or when audio is not being processed. */
   void InitBasicMPE()
   {
     SetMPEZones(0, 16);
+  }
+
+  /** Remove both MPE zones, which returns the synth to basic MIDI mode. This releases the notes that are sounding.
+   * Call it on the audio thread, or when audio is not being processed. */
+  void ExitMPE()
+  {
+    SetMPEZones(kMPELowerZoneMasterChannel, 0);
+    SetMPEZones(kMPEUpperZoneMasterChannel, 0);
+  }
+
+  /** @return \c true if the synth is in MPE mode, i.e. it has at least one MPE zone */
+  bool IsMPEMode() const { return mMPEMode; }
+
+  /** @param upperZone \c true for the upper zone, \c false for the lower zone
+   * @return The number of member channels in the zone, which is 0 if there is no such zone */
+  int NMPEMemberChannels(bool upperZone) const
+  {
+    const int totalChannels = upperZone ? mMPEUpperZoneChannels : mMPELowerZoneChannels;
+    return totalChannels ? totalChannels - 1 : 0;
   }
   
   /** Set the pitch bend range for non-MPE mode */
@@ -174,6 +195,8 @@ private:
   const int kMPELowerZoneMasterChannel = 0;
   const int kMPEUpperZoneMasterChannel = 15;
   inline bool IsMasterChannel(int c) const { return ((c == 0)||(c == 15)); }
+  // Channels 0 and 15 are only master channels if their zone exists: a zone with 15 member channels has the other one as a member
+  bool IsMasterChannelOfZone(int c) const { return ((c == kMPELowerZoneMasterChannel) && mMPELowerZoneChannels) || ((c == kMPEUpperZoneMasterChannel) && mMPEUpperZoneChannels); }
   bool IsInLowerZone(int c) const { return ((c > 0)&&(c < mMPELowerZoneChannels)); }
   bool IsInUpperZone(int c) const { return ((c < 15)&&(c > 15 - mMPEUpperZoneChannels)); }
   int MasterChannelFor(int memberChan) const { return IsInUpperZone(memberChan) ? kMPEUpperZoneMasterChannel : kMPELowerZoneMasterChannel; }
@@ -192,6 +215,8 @@ private:
   VoiceInputEvent MidiMessageToEventMPE(const IMidiMsg& msg);
   VoiceInputEvent MidiMessageToEvent(const IMidiMsg& msg);
   void HandleRPN(IMidiMsg msg);
+  void AddNoteOnExpressionEvents(const VoiceInputEvent& noteOn);
+  void AddMasterChannelEvents();
 
   // basic MIDI data
   VoiceAllocator mVoiceAllocator;
@@ -209,6 +234,10 @@ private:
   // the synth will startup in basic MIDI mode. When an MPE Zone setup message is received, MPE mode is entered.
   // To leave MPE mode, use RPNs to set all MPE zone channel counts to 0 as per the MPE spec.
   bool mMPEMode{false};
+
+  // which of a master channel's values changed since the voices of its zone were last sent them, for the lower and the upper zone
+  enum EMasterExpression { kMasterPitchBend = 0, kMasterPressure, kMasterTimbre, kNumMasterExpressions };
+  bool mMasterExpressionChanged[2][kNumMasterExpressions]{};
 
   // MPE state - channels in zone including master channels.
   int mMPELowerZoneChannels{0};

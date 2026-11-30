@@ -18,8 +18,11 @@ enum EParams
   kParamLFORateTempo,
   kParamLFORateMode,
   kParamLFODepth,
+  kParamMPE,
   kNumParams
 };
+
+#include "IPlugInstrument_MPEDisplay.h"
 
 #if IPLUG_DSP
 // will use EParams in IPlugInstrument_DSP.h
@@ -34,6 +37,7 @@ enum EControlTags
   kCtrlTagRTText,
   kCtrlTagKeyboard,
   kCtrlTagBender,
+  kCtrlTagMPEDisplay,
   kNumCtrlTags
 };
 
@@ -54,10 +58,15 @@ public:
   void OnParamChangeUI(int paramIdx, EParamSource source) override;
   void OnIdle() override;
   bool OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData) override;
+  void SendMidiMsgFromDelegate(const IMidiMsg& msg) override;
 
 private:
-  IPlugInstrumentDSP<sample> mDSP {16};
+  IPlugInstrumentDSP<sample> mDSP {16, 8}; // 16 voices, and 8 more that only play the notes of the MPE upper zone
   IPeakAvgSender<2> mMeterSender;
   ISender<1> mLFOVisSender;
+  IPlugInstrumentDisplaySender mDisplaySender;
+  int mSamplesSinceDisplayUpdate = 0;
+  bool mSynthWasMPE = false;
+  bool mHasMPEZone[2] = {}; // whether the synth has an MPE lower zone, and an upper zone
 #endif
 };

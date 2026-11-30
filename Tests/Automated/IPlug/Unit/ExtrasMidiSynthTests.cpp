@@ -677,6 +677,116 @@ TEST_CASE("MidiSynth: channel messages only affect voices playing on that channe
   REQUIRE(rig.NumBusy() == 1);
 }
 
+TEST_CASE("MidiSynth: a note starts with the pitch bend, pressure and timbre of its channel", "[unit][extras][synth][midisynth]")
+{
+  SECTION("basic MIDI mode")
+  {
+    Rig rig(1);
+    rig.NoteOn(60, 127, 0, 3);
+    rig.PitchWheel(-1., 3);
+    rig.ChannelPressure(127, 3);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 3);
+    rig.Render(64);
+    rig.NoteOff(60, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.NumBusy() == 0);
+
+    // the only voice now plays a note on another channel, which has had no messages
+    rig.NoteOn(64, 127, 0, 5);
+    rig.Render(64);
+    REQUIRE(rig.Voice(0).Channel() == 5);
+    REQUIRE(rig.Voice(0).Bend() == 0.);
+    REQUIRE(rig.Voice(0).Pressure() == 0.);
+    REQUIRE(rig.Voice(0).Timbre() == 0.);
+    rig.NoteOff(64, 0, 5);
+    rig.Render(64);
+
+    // and a note on the first channel again, which still has its values
+    rig.NoteOn(67, 127, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.Voice(0).Bend() == Approx(-1.).margin(1e-6));
+    REQUIRE(rig.Voice(0).Pressure() == Approx(1.));
+    REQUIRE(rig.Voice(0).Timbre() == Approx(1.));
+  }
+
+  SECTION("a second note with the same key and channel leaves the first one's values alone")
+  {
+    Rig rig(2);
+    rig.NoteOn(60, 127, 0, 3);
+    rig.PolyPressure(60, 127, 3);
+    rig.Render(64);
+    GateVoice* pFirst = rig.VoiceForKey(60);
+    REQUIRE(pFirst->Pressure() == Approx(1.));
+
+    rig.NoteOn(60, 127, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.NumBusy() == 2);
+    GateVoice* pSecond = &rig.Voice(0) == pFirst ? &rig.Voice(1) : &rig.Voice(0);
+    REQUIRE(pFirst->Pressure() == Approx(1.));
+    REQUIRE(pSecond->Pressure() == 0.);
+  }
+
+  SECTION("MPE mode: messages sent before the note on")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+    rig.mSynth.SetControlGlideTime(0.1);
+
+    // a member channel has a pitch bend range of 48 semitones
+    rig.PitchWheel(0.25, 2);
+    rig.ChannelPressure(127, 2);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 2);
+    rig.NoteOn(60, 127, 0, 2);
+    rig.Render(64);
+    GateVoice* pVoice = rig.VoiceForKey(60);
+
+    // the note has the values after a block of 64 samples: they don't glide in, as changes during a note do
+    REQUIRE(pVoice->Bend() == Approx(1.).margin(1e-3));
+    REQUIRE(pVoice->Pressure() == Approx(1.));
+    REQUIRE(pVoice->Timbre() == Approx(1.));
+  }
+
+  SECTION("MPE mode: the master channel's values are added")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+
+    rig.PitchWheel(1., 0);
+    rig.ChannelPressure(32, 0);
+    rig.PitchWheel(0.25, 2);
+    rig.ChannelPressure(64, 2);
+    rig.NoteOn(60, 127, 0, 2);
+    rig.NoteOn(64, 127, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.VoiceForKey(60)->Bend() == Approx(1. + 2. / 12.).margin(1e-3));
+    REQUIRE(rig.VoiceForKey(60)->Pressure() == Approx(96. / 127.));
+    REQUIRE(rig.VoiceForKey(64)->Bend() == Approx(2. / 12.).margin(1e-3));
+    REQUIRE(rig.VoiceForKey(64)->Pressure() == Approx(32. / 127.));
+  }
+
+  SECTION("MPE mode: a voice does not keep the values of its previous note")
+  {
+    Rig rig(1);
+    rig.mSynth.InitBasicMPE();
+
+    rig.NoteOn(60, 127, 0, 2);
+    rig.PitchWheel(0.25, 2);
+    rig.ChannelPressure(127, 2);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 2);
+    rig.Render(64);
+    rig.NoteOff(60, 0, 2);
+    rig.Render(64);
+    REQUIRE(rig.NumBusy() == 0);
+
+    rig.NoteOn(64, 127, 0, 3);
+    rig.Render(64);
+    REQUIRE(rig.Voice(0).Channel() == 3);
+    REQUIRE(rig.Voice(0).Bend() == 0.);
+    REQUIRE(rig.Voice(0).Pressure() == 0.);
+    REQUIRE(rig.Voice(0).Timbre() == 0.);
+  }
+}
+
 TEST_CASE("MidiSynth: aftertouch drives the pressure input", "[unit][extras][synth][midisynth]")
 {
   Rig rig(4);
@@ -1008,7 +1118,7 @@ TEST_CASE("MidiSynth: MPE mode gives each member channel its own expression", "[
     rig.ChannelPressure(64, 2);
     rig.Render(64);
     REQUIRE(pChannel2->Pressure() == Approx(96. / 127.));
-    REQUIRE(pChannel1->Pressure() == Approx(1.));
+    REQUIRE(pChannel1->Pressure() == Approx(159. / 127.));
   }
 
   SECTION("timbre (CC74)")
@@ -1022,7 +1132,7 @@ TEST_CASE("MidiSynth: MPE mode gives each member channel its own expression", "[
     rig.CC(IMidiMsg::kCutoffFrequency, 40, 1);
     rig.Render(64);
     REQUIRE(pChannel1->Timbre() == Approx(60. / 127.));
-    REQUIRE(pChannel2->Timbre() == Approx(1.));
+    REQUIRE(pChannel2->Timbre() == Approx(147. / 127.));
   }
 
   SECTION("polyphonic aftertouch is ignored")
@@ -1060,6 +1170,144 @@ TEST_CASE("MidiSynth: MPE mode gives each member channel its own expression", "[
   }
 }
 
+// a message on the master channel changes the notes that are already sounding, without waiting for the next
+// message on their member channels
+TEST_CASE("MidiSynth: MPE master channel pitch bend, pressure and timbre reach the sounding notes of the zone", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(2);
+  GateVoice upperVoice;
+  rig.mSynth.AddVoice(&upperVoice, 1);
+
+  // lower zone with 7 member channels, upper zone with 7 member channels
+  rig.RPN(6, 7, 0);
+  rig.RPN(6, 7, 15);
+  rig.NoteOn(60, 127, 0, 1);
+  rig.NoteOn(64, 127, 0, 2);
+  rig.NoteOn(67, 127, 0, 14);
+  rig.Render(64);
+  GateVoice* pChannel1 = rig.VoiceForKey(60);
+  GateVoice* pChannel2 = rig.VoiceForKey(64);
+  REQUIRE(upperVoice.GetBusy());
+
+  // the lower master channel: 2 semitones, for the notes of the lower zone only
+  rig.PitchWheel(1., 0);
+  rig.ChannelPressure(64, 0);
+  rig.CC(IMidiMsg::kCutoffFrequency, 127, 0);
+  rig.Render(64);
+  REQUIRE(pChannel1->Bend() == Approx(2. / 12.).margin(1e-3));
+  REQUIRE(pChannel2->Bend() == Approx(2. / 12.).margin(1e-3));
+  REQUIRE(pChannel1->Pressure() == Approx(64. / 127.));
+  REQUIRE(pChannel2->Pressure() == Approx(64. / 127.));
+  REQUIRE(pChannel1->Timbre() == Approx(1.));
+  REQUIRE(pChannel2->Timbre() == Approx(1.));
+  REQUIRE(upperVoice.Bend() == 0.);
+  REQUIRE(upperVoice.Pressure() == 0.);
+  REQUIRE(upperVoice.Timbre() == 0.);
+
+  // a member channel's own bend is kept when the master channel's changes
+  rig.PitchWheel(0.25, 2);
+  rig.Render(64);
+  REQUIRE(pChannel2->Bend() == Approx(1. + 2. / 12.).margin(1e-3));
+
+  rig.PitchWheel(0., 0);
+  rig.Render(64);
+  REQUIRE(pChannel1->Bend() == Approx(0.).margin(1e-6));
+  REQUIRE(pChannel2->Bend() == Approx(1.).margin(1e-3));
+
+  // the upper master channel
+  rig.PitchWheel(-1., 15);
+  rig.Render(64);
+  REQUIRE(upperVoice.Bend() == Approx(-2. / 12.).margin(1e-3));
+  REQUIRE(pChannel1->Bend() == Approx(0.).margin(1e-6));
+  REQUIRE(pChannel2->Bend() == Approx(1.).margin(1e-3));
+}
+
+// The voice allocator's event queue holds 1024 events, and a message on a master channel is for every member channel
+// of its zone. Many of them in one block must not fill the queue, or the events after them are lost.
+TEST_CASE("MidiSynth: a burst of MPE master channel messages does not lose the messages after it", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(2);
+  rig.mSynth.InitBasicMPE();
+  rig.NoteOn(60, 127, 0, 1);
+  rig.NoteOn(64, 127, 0, 2);
+  rig.Render(64);
+  GateVoice* pChannel1 = rig.VoiceForKey(60);
+  GateVoice* pChannel2 = rig.VoiceForKey(64);
+  const int releases1 = pChannel1->mReleases;
+  const int releases2 = pChannel2->mReleases;
+
+  for (int i = 0; i < 200; i++)
+  {
+    rig.PitchWheel(i / 200., 0);
+    rig.ChannelPressure(i % 128, 0);
+    rig.CC(IMidiMsg::kCutoffFrequency, i % 128, 0);
+  }
+
+  rig.PitchWheel(1., 0);
+  rig.ChannelPressure(64, 0);
+  rig.CC(IMidiMsg::kCutoffFrequency, 127, 0);
+  rig.NoteOff(60, 0, 1);
+  rig.Render(64);
+
+  // the note off after the burst arrived
+  REQUIRE(pChannel1->mReleases == releases1 + 1);
+  REQUIRE(pChannel2->mReleases == releases2);
+
+  // and the voices have the last values
+  REQUIRE(pChannel2->Bend() == Approx(2. / 12.).margin(1e-3));
+  REQUIRE(pChannel2->Pressure() == Approx(64. / 127.));
+  REQUIRE(pChannel2->Timbre() == Approx(1.));
+}
+
+// The master channel's values reach the voices once per block, after the other events. A note on in the same block must
+// still start with them, and not glide to them
+TEST_CASE("MidiSynth: a note starts with an MPE master channel value sent in the same block", "[unit][extras][synth][midisynth]")
+{
+  SECTION("lower zone")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+    rig.mSynth.SetControlGlideTime(0.1);
+
+    rig.PitchWheel(1., 0);
+    rig.ChannelPressure(64, 0);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 0);
+    rig.NoteOn(60, 127, 0, 2);
+    rig.Render(64);
+    GateVoice* pVoice = rig.VoiceForKey(60);
+    REQUIRE(pVoice->Bend() == Approx(2. / 12.).margin(1e-3));
+    REQUIRE(pVoice->Pressure() == Approx(64. / 127.));
+    REQUIRE(pVoice->Timbre() == Approx(1.));
+  }
+
+  SECTION("upper zone")
+  {
+    Rig rig(2, VoiceAllocator::kPolyModePoly, 1);
+    rig.RPN(6, 7, 15);
+    rig.Render(64);
+    rig.mSynth.SetControlGlideTime(0.1);
+
+    rig.PitchWheel(-1., 15);
+    rig.NoteOn(60, 127, 0, 14);
+    rig.Render(64);
+    REQUIRE(rig.VoiceForKey(60)->Bend() == Approx(-2. / 12.).margin(1e-3));
+  }
+
+  SECTION("a master channel value sent after the note on glides")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+    rig.mSynth.SetControlGlideTime(0.1);
+
+    rig.NoteOn(60, 127, 0, 2);
+    rig.PitchWheel(1., 0);
+    rig.Render(64);
+    GateVoice* pVoice = rig.VoiceForKey(60);
+    REQUIRE(pVoice->Bend() > 0.);
+    REQUIRE(pVoice->Bend() < 0.1 / 12.);
+  }
+}
+
 TEST_CASE("MidiSynth: MPE mode is left by setting the zone to no channels", "[unit][extras][synth][midisynth]")
 {
   Rig rig(2);
@@ -1089,6 +1337,143 @@ TEST_CASE("MidiSynth: MPE mode is left by setting the zone to no channels", "[un
   rig.PitchWheel(-1., 1);
   rig.Render(64);
   REQUIRE(pVoice->Bend() == Approx(-1.).margin(1e-6));
+}
+
+// With 15 member channels in a zone, the master channel of the other zone is a member channel
+TEST_CASE("MidiSynth: MPE channels 0 and 15 are member channels when the other zone has all the channels", "[unit][extras][synth][midisynth]")
+{
+  SECTION("channel 15 in a lower zone")
+  {
+    Rig rig(2);
+    rig.mSynth.InitBasicMPE();
+    rig.NoteOn(60, 127, 0, 15);
+    rig.NoteOn(64, 127, 0, 1);
+    rig.Render(64);
+    GateVoice* pChannel15 = rig.VoiceForKey(60);
+    GateVoice* pChannel1 = rig.VoiceForKey(64);
+
+    // a member channel has a pitch bend range of 48 semitones
+    rig.PitchWheel(0.25, 15);
+    rig.ChannelPressure(127, 15);
+    rig.CC(IMidiMsg::kCutoffFrequency, 127, 15);
+    rig.Render(64);
+    REQUIRE(pChannel15->Bend() == Approx(1.).margin(1e-3));
+    REQUIRE(pChannel15->Pressure() == Approx(1.));
+    REQUIRE(pChannel15->Timbre() == Approx(1.));
+    REQUIRE(pChannel1->Bend() == 0.);
+    REQUIRE(pChannel1->Pressure() == 0.);
+    REQUIRE(pChannel1->Timbre() == 0.);
+
+    // and gets the values of the zone's master channel, 0
+    rig.PitchWheel(1., 0);
+    rig.Render(64);
+    REQUIRE(pChannel15->Bend() == Approx(1. + 2. / 12.).margin(1e-3));
+    REQUIRE(pChannel1->Bend() == Approx(2. / 12.).margin(1e-3));
+  }
+
+  SECTION("channel 0 in an upper zone")
+  {
+    // the voices of the upper zone are in zone 1
+    Rig rig(2, VoiceAllocator::kPolyModePoly, 1);
+    rig.RPN(6, 15, 15);
+    rig.NoteOn(60, 127, 0, 0);
+    rig.NoteOn(64, 127, 0, 14);
+    rig.Render(64);
+    REQUIRE(rig.NumBusy() == 2);
+    GateVoice* pChannel0 = rig.VoiceForKey(60);
+    GateVoice* pChannel14 = rig.VoiceForKey(64);
+
+    rig.PitchWheel(0.25, 0);
+    rig.ChannelPressure(127, 0);
+    rig.Render(64);
+    REQUIRE(pChannel0->Bend() == Approx(1.).margin(1e-3));
+    REQUIRE(pChannel0->Pressure() == Approx(1.));
+    REQUIRE(pChannel14->Bend() == 0.);
+    REQUIRE(pChannel14->Pressure() == 0.);
+
+    rig.PitchWheel(1., 15);
+    rig.Render(64);
+    REQUIRE(pChannel0->Bend() == Approx(1. + 2. / 12.).margin(1e-3));
+    REQUIRE(pChannel14->Bend() == Approx(2. / 12.).margin(1e-3));
+  }
+}
+
+TEST_CASE("MidiSynth: MPE mode and its zones can be set and read", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(2);
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 0);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  // all 15 member channels in the lower zone
+  rig.mSynth.InitBasicMPE();
+  REQUIRE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 15);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  rig.mSynth.ExitMPE();
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 0);
+
+  // the zones set by MPE Configuration Messages
+  rig.RPN(6, 7, 0);
+  rig.RPN(6, 5, 15);
+  rig.Render(64);
+  REQUIRE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(false) == 7);
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 5);
+
+  // ExitMPE() removes both, and the pitch bend range is that of basic MIDI again
+  rig.mSynth.ExitMPE();
+  REQUIRE_FALSE(rig.mSynth.IsMPEMode());
+  REQUIRE(rig.mSynth.NMPEMemberChannels(true) == 0);
+
+  rig.NoteOn(60, 127, 0, 1);
+  rig.PitchWheel(-1., 1);
+  rig.Render(64);
+  REQUIRE(rig.VoiceForKey(60)->Bend() == Approx(-1.).margin(1e-6));
+}
+
+// A note's zone decides which voices get its note off. When the zones change, a held note is released, as otherwise
+// its note off could go to another zone and leave it sounding.
+TEST_CASE("MidiSynth: changing the MPE zones releases the notes that are sounding", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(1);
+  GateVoice upperVoice;
+  rig.mSynth.AddVoice(&upperVoice, 1);
+
+  rig.RPN(6, 7, 0);
+  rig.RPN(6, 7, 15);
+  rig.NoteOn(60, 127, 0, 1);
+  rig.NoteOn(64, 127, 0, 14);
+  rig.Render(64);
+  REQUIRE(rig.Voice(0).GetBusy());
+  REQUIRE(upperVoice.GetBusy());
+
+  SECTION("ExitMPE()")
+  {
+    rig.mSynth.ExitMPE();
+    rig.Render(64);
+    REQUIRE_FALSE(rig.Voice(0).GetBusy());
+    REQUIRE_FALSE(upperVoice.GetBusy());
+
+    // the note offs arrive in basic MIDI mode, and a new note plays
+    rig.NoteOff(60, 0, 1);
+    rig.NoteOff(64, 0, 14);
+    rig.NoteOn(67, 127, 0, 14);
+    rig.Render(64);
+    REQUIRE(rig.Voice(0).GetBusy());
+    REQUIRE(rig.Voice(0).Key() == 67);
+    REQUIRE_FALSE(upperVoice.GetBusy());
+  }
+
+  SECTION("an MPE Configuration Message")
+  {
+    rig.RPN(6, 0, 15);
+    rig.Render(64);
+    REQUIRE_FALSE(rig.Voice(0).GetBusy());
+    REQUIRE_FALSE(upperVoice.GetBusy());
+  }
 }
 
 TEST_CASE("MidiSynth: SetPitchBendRange is remembered across MPE mode", "[unit][extras][synth][midisynth]")
@@ -1146,11 +1531,8 @@ TEST_CASE("MidiSynth: MPE program change on a member channel is ignored", "[unit
   REQUIRE(rig.Voice(0).mPrograms.empty());
 }
 
-// BUG: IPlug/Extras/Synth/MidiSynth.cpp:196-205 says "A program change sent to a master channel affects all
-// voices within the zone", but the event keeps the master channel as its address (line 135), and
-// VoiceAllocator only delivers it to voices whose channel matches. Voices playing notes are on member
-// channels, so they never get it (only voices that have not played yet, whose channel is still 0).
-TEST_CASE("MidiSynth: MPE program change on the master channel reaches the whole zone", "[.][bug]")
+// voices playing notes are on member channels, and get the master channel's program change too
+TEST_CASE("MidiSynth: MPE program change on the master channel reaches the whole zone", "[unit][extras][synth][midisynth]")
 {
   Rig rig(3);
   rig.mSynth.InitBasicMPE();
@@ -1166,6 +1548,74 @@ TEST_CASE("MidiSynth: MPE program change on the master channel reaches the whole
     REQUIRE(voice->mPrograms == std::vector<int>{5});
 
   REQUIRE(rig.NumBusy() == 2);
+}
+
+TEST_CASE("MidiSynth: MPE program change on the upper zone's master channel only reaches the upper zone", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(1);
+  GateVoice upperVoice;
+  rig.mSynth.AddVoice(&upperVoice, 1);
+
+  // lower zone with 7 member channels, upper zone with 7 member channels
+  rig.RPN(6, 7, 0);
+  rig.RPN(6, 7, 15);
+  rig.Render(64);
+
+  rig.ProgramChange(5, 15);
+  rig.Render(64);
+  REQUIRE(rig.Voice(0).mPrograms.empty());
+  REQUIRE(upperVoice.mPrograms == std::vector<int>{5});
+
+  rig.ProgramChange(6, 0);
+  rig.Render(64);
+  REQUIRE(rig.Voice(0).mPrograms == std::vector<int>{6});
+  REQUIRE(upperVoice.mPrograms == std::vector<int>{5});
+}
+
+// with one zone taking all 16 channels the other zone's master channel is a member channel, and program
+// changes on member channels are ignored
+TEST_CASE("MidiSynth: MPE program change on channel 15 is not broadcast when the lower zone has all the channels", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(3);
+  rig.mSynth.InitBasicMPE();
+
+  rig.NoteOn(60, 127, 0, 1);
+  rig.NoteOn(64, 127, 0, 15);
+  rig.Render(64);
+  REQUIRE(rig.NumBusy() == 2);
+
+  rig.ProgramChange(5, 15);
+  rig.Render(64);
+
+  for (int v = 0; v < 3; v++)
+    REQUIRE(rig.Voice(v).mPrograms.empty());
+
+  // channel 0 is still the lower zone's master
+  rig.ProgramChange(6, 0);
+  rig.Render(64);
+
+  for (int v = 0; v < 3; v++)
+    REQUIRE(rig.Voice(v).mPrograms == std::vector<int>{6});
+}
+
+TEST_CASE("MidiSynth: MPE program change on channel 0 is not broadcast when the upper zone has all the channels", "[unit][extras][synth][midisynth]")
+{
+  Rig rig(1);
+  GateVoice upperVoice;
+  rig.mSynth.AddVoice(&upperVoice, 1);
+
+  rig.RPN(6, 15, 15);
+  rig.Render(64);
+
+  rig.ProgramChange(5, 0);
+  rig.Render(64);
+  REQUIRE(rig.Voice(0).mPrograms.empty());
+  REQUIRE(upperVoice.mPrograms.empty());
+
+  rig.ProgramChange(6, 15);
+  rig.Render(64);
+  REQUIRE(rig.Voice(0).mPrograms.empty());
+  REQUIRE(upperVoice.mPrograms == std::vector<int>{6});
 }
 
 TEST_CASE("MidiSynth: MPE upper zone master pitch bend has a range of 2 semitones", "[unit][extras][synth][midisynth]")

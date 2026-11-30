@@ -188,10 +188,8 @@ TEST_CASE("SinOscillator: phase is in cycles", "[unit][extras][oscillator]")
   }
 }
 
-// BUG (minor): IPlug/Extras/Oscillator.h:22 IOscillator's constructor stores startPhase in mStartPhase
-// but leaves mPhase at 0, so the start phase passed to the constructor has no effect until Reset()
-// has been called. A newly constructed oscillator should start at its start phase.
-TEST_CASE("SinOscillator: constructor start phase applies from the first sample", "[.][bug]")
+// i.e. without Reset() having to be called first
+TEST_CASE("SinOscillator: constructor start phase applies from the first sample", "[unit][extras][oscillator]")
 {
   SinOscillator<double> osc(0.25);
   REQUIRE(osc.Process(1.) == Approx(1.).margin(1e-3));
@@ -412,13 +410,8 @@ TEST_CASE("FastSinOscillator: Lookup is bounded for any phase", "[unit][extras][
   REQUIRE(bounded);
 }
 
-// BUG: IPlug/Extras/Oscillator.h:179-189 FastSinOscillator::ProcessBlock() never wraps its local
-// "phase" inside the loop (line 189 just keeps adding the increment), but the bit trick used to
-// split it into a table index and a fraction only works while UNITBIT32 + phase stays below 2^21,
-// i.e. for the first 1024 cycles. A single call that spans more cycles than that produces garbage
-// from that point in the block onwards, e.g. 12kHz at 44.1kHz with a block size of 4096 or more.
-// (Pure Data's phasor~, which this is based on, wraps the phase on every sample.)
-TEST_CASE("FastSinOscillator: large blocks at high frequencies", "[.][bug]")
+// A single call that spans more than 1024 cycles, the range of the table lookup's phase accumulator
+TEST_CASE("FastSinOscillator: large blocks at high frequencies", "[unit][extras][oscillator]")
 {
   const double sr = 44100.;
   const double freq = 12000.;
@@ -431,12 +424,12 @@ TEST_CASE("FastSinOscillator: large blocks at high frequencies", "[.][bug]")
   std::vector<double> out(nFrames);
   osc.ProcessBlock(out.data(), nFrames);
 
-  // the first 1024 cycles (about 3763 samples) are fine...
+  // the first 1024 cycles (about 3763 samples)...
   const auto earlyFit = extrastest::FitSinusoid(out.data(), 2048, RadiansPerSample(freq, sr));
   REQUIRE(earlyFit.amplitude == Approx(1.).margin(kFastSinTolerance));
   REQUIRE(earlyFit.maxResidual < kFastSinTolerance);
 
-  // ...and the rest of the block should be too
+  // ...and the rest of the block
   const auto lateFit = extrastest::FitSinusoid(out.data() + nFrames - 2048, 2048, RadiansPerSample(freq, sr));
   REQUIRE(lateFit.amplitude == Approx(1.).margin(kFastSinTolerance));
   REQUIRE(lateFit.maxResidual < kFastSinTolerance);
@@ -457,12 +450,8 @@ TEST_CASE("FastSinOscillator: Lookup has a period of 2pi", "[.][bug]")
   }
 }
 
-// BUG: IPlug/Extras/Oscillator.h FastSinOscillator keeps IOscillator::mPhase in table index units
-// (0 to 512) rather than the documented "float phase (goes between 0. and 1.)" (line 50), so the
-// inherited SetPhase() means something different to SinOscillator's: SetPhase(0.5) moves it half a
-// table entry rather than half a cycle. The constructor works around this by scaling the start phase
-// (by tableSizeM1, line 136 - which should be tableSize) but SetPhase() does not.
-TEST_CASE("FastSinOscillator: SetPhase is in cycles", "[.][bug]")
+// as it is for SinOscillator
+TEST_CASE("FastSinOscillator: SetPhase is in cycles", "[unit][extras][oscillator]")
 {
   FastSinOscillator<double> reference, halfCycle;
   reference.SetFreqCPS(441.);

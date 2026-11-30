@@ -94,6 +94,7 @@
 		4F10E7BF20B17EDB00F5B09B /* IPlugInstrument-iOS-MainInterface.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = "IPlugInstrument-iOS-MainInterface.storyboard"; path = "../resources/IPlugInstrument-iOS-MainInterface.storyboard"; sourceTree = "<group>"; };
 		4F10E7C520B189DD00F5B09B /* IPlugInstrument-iOS.entitlements */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.entitlements; path = "IPlugInstrument-iOS.entitlements"; sourceTree = "<group>"; };
 		4F11D40623201452003E1647 /* IPlugInstrument_DSP.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = IPlugInstrument_DSP.h; path = ../IPlugInstrument_DSP.h; sourceTree = "<group>"; };
+		4F11D40723201452003E1647 /* IPlugInstrument_MPEDisplay.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = IPlugInstrument_MPEDisplay.h; path = ../IPlugInstrument_MPEDisplay.h; sourceTree = "<group>"; };
 		4F2020F620A1B2B500F22200 /* scripts */ = {isa = PBXFileReference; lastKnownFileType = folder; name = scripts; path = ../scripts; sourceTree = "<group>"; };
 		4F2602DB2269F79200C7E97E /* tex */ = {isa = PBXFileReference; lastKnownFileType = folder; name = tex; path = ../resources/tex; sourceTree = "<group>"; };
 		4F3E0F6420A0BC1C00A9C2BE /* IPlugInstrument-iOS-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "IPlugInstrument-iOS-Info.plist"; path = "../resources/IPlugInstrument-iOS-Info.plist"; sourceTree = "<group>"; };
@@ -523,6 +524,7 @@
 				4FFF108820A1036200D3092F /* IPlugInstrument.h */,
 				4FFF108720A1036200D3092F /* IPlugInstrument.cpp */,
 				4F11D40623201452003E1647 /* IPlugInstrument_DSP.h */,
+				4F11D40723201452003E1647 /* IPlugInstrument_MPEDisplay.h */,
 				4F8D8BD82316701900EFA1FB /* README.md */,
 				4F8BF48D20A12D2E0081DF0A /* Resources */,
 				4F67D51620A121F60061FB8E /* Other Sources */,

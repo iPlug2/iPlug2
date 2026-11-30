@@ -70,6 +70,7 @@ VoiceInputEvent MidiSynth::MidiMessageToEventBasic(const IMidiMsg& msg)
     {
       event.mAction = kPressureAction;
       event.mValue = mAfterTouchLUT[msg.ChannelAfterTouch()];
+      mChannelStates[event.mAddress.mChannel].pressure = event.mValue;
       break;
     }
     case IMidiMsg::kPitchWheel:
@@ -77,6 +78,7 @@ VoiceInputEvent MidiSynth::MidiMessageToEventBasic(const IMidiMsg& msg)
       event.mAction = kPitchBendAction;
       float bendRange = mChannelStates[event.mAddress.mChannel].pitchBendRange;
       event.mValue = static_cast<float>(msg.PitchWheel()) * bendRange / 12.f;
+      mChannelStates[event.mAddress.mChannel].pitchBend = event.mValue;
       break;
     }
     case IMidiMsg::kControlChange:
@@ -89,6 +91,7 @@ VoiceInputEvent MidiSynth::MidiMessageToEventBasic(const IMidiMsg& msg)
         case IMidiMsg::kCutoffFrequency:
         {
           event.mAction = kTimbreAction;
+          mChannelStates[event.mAddress.mChannel].timbre = event.mValue;
           break;
         }
         case IMidiMsg::kSustainOnOff:
@@ -143,47 +146,44 @@ VoiceInputEvent MidiSynth::MidiMessageToEventMPE(const IMidiMsg& msg)
   bool isTimbre = (status == IMidiMsg::kControlChange) && (msg.ControlChangeIdx() == IMidiMsg::kCutoffFrequency);
   if(isPitchBend || isChannelPressure || isTimbre)
   {
-    float* pChannelDestValue{};
-    float masterChannelStoredValue{};
+    float ChannelState::* pChannelValue{};
+    const int expressionIdx = isPitchBend ? kMasterPitchBend : (isChannelPressure ? kMasterPressure : kMasterTimbre);
     if(isPitchBend)
     {
       event.mAction = kPitchBendAction;
       float bendRange = mChannelStates[event.mAddress.mChannel].pitchBendRange;
       event.mValue = static_cast<float>(msg.PitchWheel()) * bendRange / 12.f;
-
-      pChannelDestValue = &(mChannelStates[event.mAddress.mChannel].pitchBend);
-      masterChannelStoredValue = mChannelStates[MasterChannelFor(event.mAddress.mChannel)].pitchBend;
+      pChannelValue = &ChannelState::pitchBend;
     }
     else if(isChannelPressure)
     {
       event.mAction = kPressureAction;
       event.mValue = mAfterTouchLUT[msg.ChannelAfterTouch()];
-      pChannelDestValue = &(mChannelStates[event.mAddress.mChannel].pressure);
-      masterChannelStoredValue = mChannelStates[MasterChannelFor(event.mAddress.mChannel)].pressure;
+      pChannelValue = &ChannelState::pressure;
     }
     else if(isTimbre)
     {
       event.mAction = kTimbreAction;
       event.mValue = static_cast<float>(msg.ControlChange(msg.ControlChangeIdx()));
-      pChannelDestValue = &(mChannelStates[event.mAddress.mChannel].timbre);
-      masterChannelStoredValue = mChannelStates[MasterChannelFor(event.mAddress.mChannel)].timbre;
+      pChannelValue = &ChannelState::timbre;
     }
 
-    if(IsMasterChannel(event.mAddress.mChannel))
-    {
-      // store value in master channel
-      *pChannelDestValue = event.mValue;
+    // each channel stores its own value. What a voice gets is the value of its member channel plus that of the zone's master channel
+    mChannelStates[event.mAddress.mChannel].*pChannelValue = event.mValue;
 
-      // no action needed
+    if(IsMasterChannelOfZone(event.mAddress.mChannel))
+    {
+      // the master channel's value applies to every note of its zone: AddMasterChannelEvents() sends the new sums
+      const int zone = (event.mAddress.mChannel == kMPEUpperZoneMasterChannel) ? 1 : 0;
+      mMasterExpressionChanged[zone][expressionIdx] = true;
+
+      // no action needed for the master channel itself
       event.mAction = kNullAction;
     }
     else
     {
       // add stored master channel value to event value
-      event.mValue += masterChannelStoredValue;
-
-      // store sum in member channel
-      *pChannelDestValue = event.mValue;
+      event.mValue += mChannelStates[MasterChannelFor(event.mAddress.mChannel)].*pChannelValue;
     }
     return event;
   }
@@ -199,8 +199,15 @@ VoiceInputEvent MidiSynth::MidiMessageToEventMPE(const IMidiMsg& msg)
     // affects all voices within the zone. Program changes sent to member channels are ignored.
     case IMidiMsg::kProgramChange:
     {
-      if(IsMasterChannel(event.mAddress.mChannel))
+      // IsMasterChannel() and MasterZoneFor() don't know which zones exist: channels 0 and 15 are only master
+      // channels if their zone is active, otherwise they can be member channels of the other zone
+      const bool isLowerZoneMaster = mMPELowerZoneChannels && event.mAddress.mChannel == kMPELowerZoneMasterChannel;
+      const bool isUpperZoneMaster = mMPEUpperZoneChannels && event.mAddress.mChannel == kMPEUpperZoneMasterChannel;
+
+      if(isLowerZoneMaster || isUpperZoneMaster)
       {
+        event.mAddress.mZone = isUpperZoneMaster ? 1 : 0;
+        event.mAddress.mFlags = kVoicesAll;
         event.mAction = kProgramChangeAction;
         event.mControllerNumber = msg.Program();
         break;
@@ -262,6 +269,84 @@ VoiceInputEvent MidiSynth::MidiMessageToEvent(const IMidiMsg& msg)
   return (mMPEMode ? MidiMessageToEventMPE(msg) : MidiMessageToEventBasic(msg));
 }
 
+// Sends the pitch bend, pressure and timbre of each member channel, plus that of its master channel, to the voices of a zone
+// whose master channel value changed. This happens before each note on and once at the end of each block of processing,
+// however many messages there were on the master channel, so that a burst of them can't fill the voice allocator's event queue.
+// The tables below are in the order of EMasterExpression.
+void MidiSynth::AddMasterChannelEvents()
+{
+  static constexpr EVoiceAction kActions[kNumMasterExpressions] = {kPitchBendAction, kPressureAction, kTimbreAction};
+  static constexpr float ChannelState::* kValues[kNumMasterExpressions] = {&ChannelState::pitchBend, &ChannelState::pressure, &ChannelState::timbre};
+
+  for(int zone = 0; zone < 2; ++zone)
+  {
+    const bool isUpperZone = zone == 1;
+    const int masterChannel = isUpperZone ? kMPEUpperZoneMasterChannel : kMPELowerZoneMasterChannel;
+    const int firstMember = isUpperZone ? UpperZoneStart() : LowerZoneStart();
+    const int lastMember = isUpperZone ? UpperZoneEnd() : LowerZoneEnd();
+
+    for(int i = 0; i < kNumMasterExpressions; ++i)
+    {
+      if(!mMasterExpressionChanged[zone][i])
+        continue;
+
+      mMasterExpressionChanged[zone][i] = false;
+
+      if(!mMPEMode)
+        continue;
+
+      for(int channel = firstMember; channel <= lastMember; ++channel)
+      {
+        VoiceInputEvent event{};
+        event.mAddress.mZone = static_cast<uint8_t>(zone);
+        event.mAddress.mChannel = static_cast<uint8_t>(channel);
+        event.mAddress.mKey = kAllKeys;
+        event.mAction = kActions[i];
+        event.mValue = mChannelStates[channel].*kValues[i] + mChannelStates[masterChannel].*kValues[i];
+        mVoiceAllocator.AddEvent(event);
+      }
+    }
+  }
+}
+
+// A note starts with the pitch bend, pressure and timbre of its channel, whatever the voice it is given was doing before.
+// So messages sent just before a note on, as MPE controllers do, set the initial state of the note.
+void MidiSynth::AddNoteOnExpressionEvents(const VoiceInputEvent& noteOn)
+{
+  const int channel = noteOn.mAddress.mChannel;
+  const ChannelState& state = mChannelStates[channel];
+  float pitchBend = state.pitchBend;
+  float pressure = state.pressure;
+  float timbre = state.timbre;
+
+  if(mMPEMode && !IsMasterChannelOfZone(channel))
+  {
+    // in MPE mode the values of the zone's master channel are added to those of the member channels
+    const ChannelState& masterState = mChannelStates[MasterChannelFor(channel)];
+    pitchBend += masterState.pitchBend;
+    pressure += masterState.pressure;
+    timbre += masterState.timbre;
+  }
+
+  // immediate events go to the voice, or voices, that the note on before them was given
+  VoiceInputEvent event{};
+  event.mAddress = noteOn.mAddress;
+  event.mSampleOffset = noteOn.mSampleOffset;
+  event.mImmediate = true;
+
+  event.mAction = kPitchBendAction;
+  event.mValue = pitchBend;
+  mVoiceAllocator.AddEvent(event);
+
+  event.mAction = kPressureAction;
+  event.mValue = pressure;
+  mVoiceAllocator.AddEvent(event);
+
+  event.mAction = kTimbreAction;
+  event.mValue = timbre;
+  mVoiceAllocator.AddEvent(event);
+}
+
 // sets the number of channels in the lo or hi MPE zones.
 void MidiSynth::SetMPEZones(int channel, int nChans)
 {
@@ -269,6 +354,10 @@ void MidiSynth::SetMPEZones(int channel, int nChans)
   // totalChannels is never 1.
   int memberChannels = Clip(nChans, 0, 15);
   int totalChannels = memberChannels ? (memberChannels + 1) : 0;
+
+  // The zones decide which voices get the messages of a channel. Release the notes that are sounding, or a note whose
+  // channel changes zone would never get its note off.
+  mVoiceAllocator.SoftKillAllVoices();
   if(channel == 0)
   {
     mMPELowerZoneChannels = totalChannels;
@@ -308,8 +397,8 @@ void MidiSynth::SetMPEZones(int channel, int nChans)
   else
     SetPitchBendRange(mNonMPEPitchBendRange);
   
-  std::cout << "MPE mode: " << (mMPEMode ? "ON" : "OFF") << "\n";
-  std::cout << "MPE channels: \n    lo: " << mMPELowerZoneChannels << " hi " << mMPEUpperZoneChannels << "\n";
+  DBGMSG("MPE mode: %s\n", mMPEMode ? "ON" : "OFF");
+  DBGMSG("MPE channels: \n    lo: %i hi %i\n", mMPELowerZoneChannels, mMPEUpperZoneChannels);
 }
 
 void MidiSynth::SetChannelPitchBendRange(int channelParam, int rangeParam)
@@ -378,7 +467,7 @@ void MidiSynth::HandleRPN(IMidiMsg msg)
       {
         value = state.valueMSB&0xFF;
       }
-      std::cout << "RPN received: channel " << channel << ", param " << param << ", value " << value << "\n";
+      DBGMSG("RPN received: channel %i, param %i, value %i\n", channel, param, value);
       switch(param)
       {
         case 0: // RPN 0 : pitch bend range
@@ -431,11 +520,25 @@ bool MidiSynth::ProcessBlock(sample** inputs, sample** outputs, int nInputs, int
           // send performance messages to the voice allocator
           // message offset is relative to the start of this processSamples() block
           msg.mOffset -= startIndex;
-          mVoiceAllocator.AddEvent(MidiMessageToEvent(msg));
+          const VoiceInputEvent event = MidiMessageToEvent(msg);
+
+          if(event.mAction == kNoteOnAction)
+          {
+            // A master channel value that changed before this note on goes to the voices first. The note then starts with
+            // it, and is not made to glide to it by an event that comes after the note's own.
+            AddMasterChannelEvents();
+            mVoiceAllocator.AddEvent(event);
+            AddNoteOnExpressionEvents(event);
+          }
+          else if(event.mAction != kNullAction)
+          {
+            mVoiceAllocator.AddEvent(event);
+          }
         }
         mMidiQueue.Remove();
       }
 
+      AddMasterChannelEvents();
       mVoiceAllocator.ProcessEvents(blockSize, mSampleTime);
       mVoiceAllocator.ProcessVoices(inputs, outputs, nInputs, nOutputs, startIndex, blockSize);
 

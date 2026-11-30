@@ -8,10 +8,14 @@
  ==============================================================================
  */
 
+#include <algorithm>
+
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/vstspeaker.h"
 #include "pluginterfaces/vst/ivstmidicontrollers.h"
 #include "public.sdk/source/vst/vsteventshelper.h"
+#include <cmath>
+
 #include "IPlugVST3_ProcessorBase.h"
 
 using namespace iplug;
@@ -325,12 +329,16 @@ void IPlugVST3ProcessorBase::ProcessParameterChanges(ProcessData& data, IPlugQue
 
                 IMidiMsg msg;
 
+                // The host sends a 7 bit MIDI value n as the normalized value n/127, which need not give exactly n when multiplied
+                // by 127 again, so round it: truncating turns some values into n-1 (e.g. 6 into 5, so RPN 6 became RPN 5)
+                const int midiValue = Clip(static_cast<int>(std::round(value * 127.)), 0, 127);
+
                 if (ctrlr == kAfterTouch)
-                  msg.MakeChannelATMsg((int) (value * 127.), offsetSamples, channel);
+                  msg.MakeChannelATMsg(midiValue, offsetSamples, channel);
                 else if (ctrlr == kPitchBend)
                   msg.MakePitchWheelMsg((value * 2.)-1., channel, offsetSamples);
                 else
-                  msg.MakeControlChangeMsg((IMidiMsg::EControlChangeMsg) ctrlr, value, channel, offsetSamples);
+                  msg = IMidiMsg(offsetSamples, static_cast<uint8_t>((IMidiMsg::kControlChange << 4) | channel), static_cast<uint8_t>(ctrlr), static_cast<uint8_t>(midiValue));
 
                 fromProcessor.Push(msg);
                 ProcessMidiMsg(msg);
