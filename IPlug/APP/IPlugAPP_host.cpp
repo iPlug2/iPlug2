@@ -24,6 +24,12 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <alsa/asoundlib.h> // snd_card_next, to notice ALSA devices being connected
+#endif
+
+#ifdef OS_MAC
+#include <CoreAudio/CoreAudio.h>
+#include <CoreMIDI/CoreMIDI.h>
 #endif
 
 #include "IPlugLogger.h"
@@ -40,39 +46,89 @@ using namespace iplug;
 std::unique_ptr<IPlugAPPHost> IPlugAPPHost::sInstance;
 UINT gSCROLLMSG;
 
-// State for adapting the device's channel counts to the plug-in's. There is only ever one IPlugAPPHost
-static int sNStreamInputChans = 0;     // input channels actually opened on the device
-static int sNStreamOutputChans = 0;    // output channels actually opened on the device
-static WDL_TypedBuf<double> sSilence;  // fed to plug-in inputs when the device has no inputs
-static WDL_TypedBuf<double> sDiscard;  // written by plug-in outputs the device doesn't have
+// State for routing between the device's channels and the plug-in's. There is only ever one IPlugAPPHost
+static int sNStreamInputChans = 0;     // input channels opened on the device, starting at its first channel
+static int sNStreamOutputChans = 0;    // output channels opened on the device, starting at its first channel
 
-// When the stream's buffer size isn't a multiple of APP_SIGNAL_VECTOR_SIZE (ASIO drivers often
-// impose sizes such as 48 or 144, and the dialog offers 32, 96 and 192) the plug-in can't process
-// in place: a vector starting near the end of the device buffer would run past it, corrupting the
-// heap. In that case audio goes through these one-vector FIFOs instead (one vector of latency)
+// The plug-in processes APP_SIGNAL_VECTOR_SIZE samples at a time, in these buffers (one vector per
+// plug-in channel). Device channels are copied in and mixed out according to the routing, so any
+// plug-in channel can use any device channel. When the stream's buffer size is a multiple of
+// APP_SIGNAL_VECTOR_SIZE this happens a vector at a time, with no extra latency. Otherwise (ASIO
+// drivers often impose sizes such as 48 or 144, and the dialog offers 32, 96 and 192) the buffers
+// are used as FIFOs, a sample at a time, adding one vector of latency
 static bool sUseFifo = false;
 static WDL_TypedBuf<double> sInFifo;   // nPlugInputs * APP_SIGNAL_VECTOR_SIZE
 static WDL_TypedBuf<double> sOutFifo;  // nPlugOutputs * APP_SIGNAL_VECTOR_SIZE
+static WDL_TypedBuf<int> sInRoutes;    // per callback copy of the live routing, bounded by the stream's channels
+static WDL_TypedBuf<int> sOutRoutes;
+static WDL_TypedBuf<float> sInPeaks;   // per callback peak levels, published to mInputPeaks/mOutputPeaks
+static WDL_TypedBuf<float> sOutPeaks;
 
 // The longest CloseAudio waits for the callback to fade out before stopping the stream anyway
 static const int kCloseAudioTimeoutMs = 1000;
+// How long to wait after devices change before rescanning them, as USB devices appear in stages
+static const uint32_t kDeviceSettleTimeMs = 500;
 
-// First device channel (0-based) for a block of nChans channels, from the 1-based dialog selection
-static unsigned int FirstChannel(uint32_t selectedChan, int nChans, int nDeviceChans)
+static std::string JoinChannelMap(const std::vector<int>& map)
 {
-  const int maxFirst = std::max(0, nDeviceChans - nChans);
-  return static_cast<unsigned int>(std::clamp(static_cast<int>(selectedChan) - 1, 0, maxFirst));
+  std::string str;
+  for (size_t i = 0; i < map.size(); i++)
+  {
+    if (i)
+      str += ",";
+    str += std::to_string(map[i]);
+  }
+  return str;
 }
+
+static std::vector<int> SplitChannelMap(const char* str)
+{
+  std::vector<int> map;
+  while (str && *str)
+  {
+    char* pEnd = nullptr;
+    const long chan = strtol(str, &pEnd, 10);
+    if (pEnd == str)
+      break;
+    map.push_back(static_cast<int>(std::clamp(chan, 0L, 1024L)));
+    str = *pEnd == ',' ? pEnd + 1 : pEnd;
+  }
+  return map;
+}
+
+#ifdef OS_MAC
+// Called by Core Audio on its own thread when audio devices are added or removed
+static OSStatus AudioDevicesChangedListener(AudioObjectID, UInt32, const AudioObjectPropertyAddress*, void* pUserData)
+{
+  static_cast<IPlugAPPHost*>(pUserData)->NotifyDevicesChanged();
+  return noErr;
+}
+
+static const AudioObjectPropertyAddress kDevicesProperty = { kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, 0 /* main element */ };
+#endif
 
 IPlugAPPHost::IPlugAPPHost()
 : mIPlug(MakePlug(InstanceInfo{this}))
+, mInputRoutes(mIPlug->MaxNChannels(ERoute::kInput))
+, mOutputRoutes(mIPlug->MaxNChannels(ERoute::kOutput))
+, mInputPeaks(mIPlug->MaxNChannels(ERoute::kInput))
+, mOutputPeaks(mIPlug->MaxNChannels(ERoute::kOutput))
 {
+  for (auto& route : mInputRoutes) route = -1;
+  for (auto& route : mOutputRoutes) route = -1;
+  for (auto& peak : mInputPeaks) peak = 0.f;
+  for (auto& peak : mOutputPeaks) peak = 0.f;
 }
 
 IPlugAPPHost::~IPlugAPPHost()
 {
   mExiting = true;
-  
+
+#ifdef OS_MAC
+  if (!mNoIO && !IsScreenshotMode())
+    AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &kDevicesProperty, AudioDevicesChangedListener, this);
+#endif
+
   CloseAudio();
   
   if (mMidiIn)
@@ -121,6 +177,12 @@ bool IPlugAPPHost::Init()
   ProbeMidiIO(); // find out what midi IO devs are available and put their names in the global variables gMidiInputDevs / gMidiOutputDevs
   SelectMIDIDevice(ERoute::kInput, mState.mMidiInDev.Get());
   SelectMIDIDevice(ERoute::kOutput, mState.mMidiOutDev.Get());
+
+#ifdef OS_MAC
+  // Other platforms notice device changes in CheckDevices (Windows via WM_DEVICECHANGE, see MainDlgProc)
+  if (!mNoIO && !IsScreenshotMode())
+    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &kDevicesProperty, AudioDevicesChangedListener, this);
+#endif
   
   mIPlug->OnParamReset(kReset);
   mIPlug->OnActivate(true);
@@ -272,12 +334,29 @@ bool IPlugAPPHost::InitState()
       GetPrivateProfileString("audio", "indev", "Built-in Input", buf, STRBUFSZ, mINIPath.Get()); mState.mAudioInDev.Set(buf);
       GetPrivateProfileString("audio", "outdev", "Built-in Output", buf, STRBUFSZ, mINIPath.Get()); mState.mAudioOutDev.Set(buf);
 
-      //audio
-      mState.mAudioInChanL = GetPrivateProfileInt("audio", "in1", 1, mINIPath.Get()); // 1 is first audio input
-      mState.mAudioInChanR = GetPrivateProfileInt("audio", "in2", 2, mINIPath.Get());
-      mState.mAudioOutChanL = GetPrivateProfileInt("audio", "out1", 1, mINIPath.Get()); // 1 is first audio output
-      mState.mAudioOutChanR = GetPrivateProfileInt("audio", "out2", 2, mINIPath.Get());
-      //mState.mAudioInIsMono = GetPrivateProfileInt("audio", "monoinput", 0, mINIPath.Get());
+      //audio routing, one 1-based device channel per plug-in channel (0 = not routed)
+      char mapBuf[4096];
+      GetPrivateProfileString("audio", "inmap", "", mapBuf, sizeof(mapBuf), mINIPath.Get());
+      mState.mInputMap = SplitChannelMap(mapBuf);
+      GetPrivateProfileString("audio", "outmap", "", mapBuf, sizeof(mapBuf), mINIPath.Get());
+      mState.mOutputMap = SplitChannelMap(mapBuf);
+
+      // Settings from before per-channel routing: a block of channels starting at in1/out1
+      auto legacyMap = [&](const char* key, int nPlugChans) {
+        std::vector<int> map;
+        const int first = GetPrivateProfileInt("audio", key, 0, mINIPath.Get());
+        if (first > 0)
+        {
+          for (int i = 0; i < nPlugChans; i++)
+            map.push_back(first + i);
+        }
+        return map;
+      };
+
+      if (mState.mInputMap.empty())
+        mState.mInputMap = legacyMap("in1", GetPlug()->MaxNChannels(ERoute::kInput));
+      if (mState.mOutputMap.empty())
+        mState.mOutputMap = legacyMap("out1", GetPlug()->MaxNChannels(ERoute::kOutput));
 
       mState.mBufferSize = GetPrivateProfileInt("audio", "buffer", 512, mINIPath.Get());
       mState.mAudioSR = GetPrivateProfileInt("audio", "sr", 44100, mINIPath.Get());
@@ -333,16 +412,8 @@ void IPlugAPPHost::UpdateINI()
   WritePrivateProfileString("audio", "indev", mState.mAudioInDev.Get(), ini);
   WritePrivateProfileString("audio", "outdev", mState.mAudioOutDev.Get(), ini);
 
-  sprintf(buf, "%u", mState.mAudioInChanL);
-  WritePrivateProfileString("audio", "in1", buf, ini);
-  sprintf(buf, "%u", mState.mAudioInChanR);
-  WritePrivateProfileString("audio", "in2", buf, ini);
-  sprintf(buf, "%u", mState.mAudioOutChanL);
-  WritePrivateProfileString("audio", "out1", buf, ini);
-  sprintf(buf, "%u", mState.mAudioOutChanR);
-  WritePrivateProfileString("audio", "out2", buf, ini);
-  //sprintf(buf, "%u", mState.mAudioInIsMono);
-  //WritePrivateProfileString("audio", "monoinput", buf, ini);
+  WritePrivateProfileString("audio", "inmap", JoinChannelMap(mState.mInputMap).c_str(), ini);
+  WritePrivateProfileString("audio", "outmap", JoinChannelMap(mState.mOutputMap).c_str(), ini);
 
   WDL_String str;
   str.SetFormatted(32, "%i", mState.mBufferSize);
@@ -366,14 +437,12 @@ std::string IPlugAPPHost::GetAudioDeviceName(uint32_t deviceID) const
   std::size_t pos = str.find(':');
 
   if (pos != std::string::npos)
-  {
-    std::string subStr = str.substr(pos + 1);
-    return subStr;
-  }
-  else
-  {
-    return str;
-  }
+    str = str.substr(pos + 1);
+
+  // Core Audio names are "Manufacturer: Name". Without the space, the name matches the one read back
+  // from the ini file, where leading spaces are lost
+  const std::size_t first = str.find_first_not_of(' ');
+  return first == std::string::npos ? str : str.substr(first);
 }
 
 std::optional<uint32_t> IPlugAPPHost::GetAudioDeviceID(const char* deviceNameToTest) const
@@ -486,6 +555,9 @@ void IPlugAPPHost::ProbeAudioIO()
 
 void IPlugAPPHost::ProbeMidiIO()
 {
+  mMidiInputDevNames.clear();
+  mMidiOutputDevNames.clear();
+
   if (!mMidiIn || !mMidiOut)
     return;
   else
@@ -526,11 +598,8 @@ bool IPlugAPPHost::AudioSettingsInStateAreEqual(AppState& os, AppState& ns)
   if (std::string_view(os.mAudioOutDev.Get()) != ns.mAudioOutDev.Get()) return false;
   if (os.mAudioSR != ns.mAudioSR) return false;
   if (os.mBufferSize != ns.mBufferSize) return false;
-  if (os.mAudioInChanL != ns.mAudioInChanL) return false;
-  if (os.mAudioInChanR != ns.mAudioInChanR) return false;
-  if (os.mAudioOutChanL != ns.mAudioOutChanL) return false;
-  if (os.mAudioOutChanR != ns.mAudioOutChanR) return false;
-//  if (os.mAudioInIsMono != ns.mAudioInIsMono) return false;
+  if (os.mInputMap != ns.mInputMap) return false;
+  if (os.mOutputMap != ns.mOutputMap) return false;
 
   return true;
 }
@@ -588,11 +657,13 @@ bool IPlugAPPHost::TryToChangeAudioDriverType()
   return false;
 }
 
-bool IPlugAPPHost::TryToChangeAudio()
+bool IPlugAPPHost::TryToChangeAudio(bool interactive)
 {
   // Skip audio initialization in no-I/O mode or screenshot mode
   if (mNoIO || IsScreenshotMode())
     return true;
+
+  mWantAudio = true;
 
   if (!mDAC)
   {
@@ -602,160 +673,72 @@ bool IPlugAPPHost::TryToChangeAudio()
     return false;
   }
 
-#if defined OS_WIN
-  // ASIO has one device, use the output for the input ID
-  auto inputID = GetAudioDeviceID(mState.mAudioDriverType == kDeviceASIO ? mState.mAudioOutDev.Get() : mState.mAudioInDev.Get());
-#elif defined OS_MAC
-  auto inputID = GetAudioDeviceID(mState.mAudioInDev.Get());
-#elif defined OS_LINUX
-  auto inputID = GetAudioDeviceID(mState.mAudioInDev.Get());
-#endif
+  const char* inputName = GetPreferredInputDevName();
+  auto inputID = GetAudioDeviceID(inputName);
   auto outputID = GetAudioDeviceID(mState.mAudioOutDev.Get());
 
-  bool failedToFindDevice = false;
-  bool resetToDefault = false;
-
-  if (!inputID)
+  // A device that isn't connected stays the preferred one in mState, and the default is used until
+  // it's connected again (see CheckDevices)
+  if (!inputID && mDefaultInputDev)
   {
-    if (mDefaultInputDev)
-    {
-      resetToDefault = true;
-      inputID = mDefaultInputDev;
-
-      if (mAudioInputDevIDs.size())
-        mState.mAudioInDev.Set(GetAudioDeviceName(inputID.value()).c_str());
-    }
-    else
-      failedToFindDevice = true;
+    DBGMSG("Audio input device %s not found, using the default\n", inputName);
+    inputID = mDefaultInputDev;
   }
 
-  if (!outputID)
+  if (!outputID && mDefaultOutputDev)
   {
-    if (mDefaultOutputDev)
-    {
-      resetToDefault = true;
-      outputID = mDefaultOutputDev;
-
-      if (mAudioOutputDevIDs.size())
-        mState.mAudioOutDev.Set(GetAudioDeviceName(outputID.value()).c_str());
-    }
-    else
-      failedToFindDevice = true;
+    DBGMSG("Audio output device %s not found, using the default\n", mState.mAudioOutDev.Get());
+    outputID = mDefaultOutputDev;
   }
 
-  if (resetToDefault)
+  if (!inputID || !outputID)
   {
-    DBGMSG("Couldn't find previous audio device, reseting to default\n");
-    UpdateINI();
+    if (interactive)
+      MessageBox(gHWND, "Please check the audio settings", "Error", MB_OK);
+
+    return false;
   }
 
-  if (failedToFindDevice)
-    MessageBox(gHWND, "Please check the audio settings", "Error", MB_OK);
-
-  if (inputID && outputID)
-  {
-    return InitAudio(inputID.value(), outputID.value(), mState.mAudioSR, mState.mBufferSize);
-  }
-
-  return false;
+  return InitAudio(inputID.value(), outputID.value(), mState.mAudioSR, mState.mBufferSize);
 }
 
 bool IPlugAPPHost::SelectMIDIDevice(ERoute direction, const char* pPortName)
 {
-  int port = GetMIDIPortNumber(direction, pPortName);
+  const bool isInput = direction == ERoute::kInput;
+  std::string& openName = isInput ? mOpenMidiInDev : mOpenMidiOutDev;
+  RtMidi* pPort = isInput ? static_cast<RtMidi*>(mMidiIn.get()) : static_cast<RtMidi*>(mMidiOut.get());
 
-  if (direction == ERoute::kInput)
+  if (!pPort)
+    return false;
+
+  if (isInput && !openName.empty())
+    mSendAllNotesOff = true; // notes from the previous device would otherwise hang
+
+  pPort->closePort();
+  openName.clear();
+
+  // -1 if the port isn't connected. It stays selected in mState, and is opened when it is (see CheckDevices)
+  const int port = GetMIDIPortNumber(direction, pPortName);
+
+  if (port <= 0)
+    return port == 0;
+
+#ifdef OS_MAC
+  // port 1 is the virtual port, real ports start at 2
+  if (port == 1)
   {
-    if (port == -1)
-    {
-      mState.mMidiInDev.Set(OFF_TEXT);
-      UpdateINI();
-      port = 0;
-    }
-
-    //TODO: send all notes off?
-    if (mMidiIn)
-    {
-      mMidiIn->closePort();
-
-      if (port == 0)
-      {
-        return true;
-      }
-  #if defined OS_WIN
-      else
-      {
-        mMidiIn->openPort(port-1);
-        return true;
-      }
-  #elif defined OS_MAC
-      else if (port == 1)
-      {
-        std::string virtualMidiInputName = "To ";
-        virtualMidiInputName += BUNDLE_NAME;
-        mMidiIn->openVirtualPort(virtualMidiInputName);
-        return true;
-      }
-      else
-      {
-        mMidiIn->openPort(port-2);
-        return true;
-      }
-  #elif defined OS_LINUX
-      else
-      {
-        mMidiIn->openPort(port-1);
-        return true;
-      }
-  #endif
-    }
+    std::string virtualName = isInput ? "To " : "From ";
+    virtualName += BUNDLE_NAME;
+    pPort->openVirtualPort(virtualName);
   }
   else
-  {
-    if (port == -1)
-    {
-      mState.mMidiOutDev.Set(OFF_TEXT);
-      UpdateINI();
-      port = 0;
-    }
-    
-    if (mMidiOut)
-    {
-      //TODO: send all notes off?
-      mMidiOut->closePort();
-      
-      if (port == 0)
-        return true;
-#if defined OS_WIN
-      else
-      {
-        mMidiOut->openPort(port-1);
-        return true;
-      }
-#elif defined OS_MAC
-      else if (port == 1)
-      {
-        std::string virtualMidiOutputName = "From ";
-        virtualMidiOutputName += BUNDLE_NAME;
-        mMidiOut->openVirtualPort(virtualMidiOutputName);
-        return true;
-      }
-      else
-      {
-        mMidiOut->openPort(port-2);
-        return true;
-      }
-#elif defined OS_LINUX
-      else
-      {
-        mMidiOut->openPort(port-1);
-        return true;
-      }
+    pPort->openPort(port - 2);
+#else
+  pPort->openPort(port - 1);
 #endif
-    }
-  }
-  
-  return false;
+
+  openName = pPortName;
+  return true;
 }
 
 void IPlugAPPHost::CloseAudio()
@@ -782,21 +765,43 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
 {
   CloseAudio();
 
-  RtAudio::StreamParameters iParams, oParams;
-  iParams.deviceId = inID;
-  // Don't ask for more input channels than the device has (e.g. the mono MacBook microphone),
-  // otherwise opening the stream fails
+  // The state the stream is started with. Its devices can differ from mState's if those aren't connected
+  AppState newState = mState;
+  newState.mAudioInDev.Set(GetAudioDeviceName(inID).c_str());
+  newState.mAudioOutDev.Set(GetAudioDeviceName(outID).c_str());
+  const bool preferredDevices = std::string_view(newState.mAudioInDev.Get()) == GetPreferredInputDevName() &&
+                                std::string_view(newState.mAudioOutDev.Get()) == mState.mAudioOutDev.Get();
+
+  // Device channels are opened from the first, up to the highest one the plug-in could use, so routing
+  // changes within that range apply immediately. Never more than the device has (e.g. the mono MacBook
+  // microphone), otherwise opening the stream fails
   const int nPlugInputs = GetPlug()->MaxNChannels(ERoute::kInput);
   const int nDeviceInputs = static_cast<int>(mDAC->getDeviceInfo(inID).inputChannels);
-  iParams.nChannels = std::min(nPlugInputs, nDeviceInputs);
-  iParams.firstChannel = FirstChannel(mState.mAudioInChanL, iParams.nChannels, nDeviceInputs);
-
-  // Likewise for outputs
-  oParams.deviceId = outID;
   const int nPlugOutputs = GetPlug()->MaxNChannels(ERoute::kOutput);
   const int nDeviceOutputs = static_cast<int>(mDAC->getDeviceInfo(outID).outputChannels);
-  oParams.nChannels = std::min(nPlugOutputs, nDeviceOutputs);
-  oParams.firstChannel = FirstChannel(mState.mAudioOutChanL, oParams.nChannels, nDeviceOutputs);
+
+  // With another device, the stored routing may not fit
+  if (!preferredDevices)
+  {
+    newState.mInputMap.clear();
+    newState.mOutputMap.clear();
+  }
+  ValidateChannelMap(ERoute::kInput, newState.mInputMap, nDeviceInputs);
+  ValidateChannelMap(ERoute::kOutput, newState.mOutputMap, nDeviceOutputs);
+
+  auto channelsToOpen = [](const std::vector<int>& map, int nPlugChans, int nDeviceChans) {
+    const int highestRouted = map.empty() ? 0 : *std::max_element(map.begin(), map.end());
+    return nPlugChans > 0 ? std::min(nDeviceChans, std::max(nPlugChans, highestRouted)) : 0;
+  };
+
+  RtAudio::StreamParameters iParams, oParams;
+  iParams.deviceId = inID;
+  iParams.nChannels = channelsToOpen(newState.mInputMap, nPlugInputs, nDeviceInputs);
+  iParams.firstChannel = 0;
+
+  oParams.deviceId = outID;
+  oParams.nChannels = std::max(1, channelsToOpen(newState.mOutputMap, nPlugOutputs, nDeviceOutputs));
+  oParams.firstChannel = 0;
 
   // The sample rate may not be supported after switching driver or device (e.g. DirectSound
   // -> ASIO), in which case use the output device's preferred rate rather than failing to open
@@ -809,15 +814,14 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
       const uint32_t newSR = outInfo.preferredSampleRate ? outInfo.preferredSampleRate : rates.front();
       DBGMSG("sample rate %i not supported by %s, using %i\n", sr, outInfo.name.c_str(), newSR);
       sr = newSR;
-      mState.mAudioSR = newSR;
+      newState.mAudioSR = newSR;
     }
   }
 
   mBufferSize = iovs; // mBufferSize may get changed by stream
 
-  DBGMSG("trying to start audio stream @ %i sr, buffer size %i\nindev = %s\noutdev = %s\ninputs = %i (from %i)\noutputs = %i (from %i)\n",
-    sr, mBufferSize, GetAudioDeviceName(inID).c_str(), GetAudioDeviceName(outID).c_str(),
-    iParams.nChannels, iParams.firstChannel + 1, oParams.nChannels, oParams.firstChannel + 1);
+  DBGMSG("trying to start audio stream @ %i sr, buffer size %i\nindev = %s\noutdev = %s\ninputs = %i\noutputs = %i\n",
+    sr, mBufferSize, newState.mAudioInDev.Get(), newState.mAudioOutDev.Get(), iParams.nChannels, oParams.nChannels);
 
   RtAudio::StreamOptions options;
   options.flags = RTAUDIO_NONINTERLEAVED;
@@ -842,44 +846,50 @@ bool IPlugAPPHost::InitAudio(uint32_t inID, uint32_t outID, uint32_t sr, uint32_
     return false;
   }
 
-  // One pointer per plug-in input (not per device input), and reset the lists so they
-  // don't grow each time audio is reinitialised
   sNStreamInputChans = iParams.nChannels;
   sNStreamOutputChans = oParams.nChannels;
-  // mBufferSize is the size the stream actually opened with; the plug-in reads APP_SIGNAL_VECTOR_SIZE
-  // samples from each offset into the buffer
-  sSilence.Resize(mBufferSize + APP_SIGNAL_VECTOR_SIZE);
-  memset(sSilence.Get(), 0, sSilence.GetSize() * sizeof(double));
-  sDiscard.Resize(mBufferSize + APP_SIGNAL_VECTOR_SIZE);
 
-  // MBufferSize is what the driver actually gave us, which may not be what was asked for
+  // mBufferSize is what the driver actually gave us, which may not be what was asked for
   sUseFifo = (mBufferSize % APP_SIGNAL_VECTOR_SIZE) != 0;
   sInFifo.Resize(std::max(nPlugInputs, 1) * APP_SIGNAL_VECTOR_SIZE);
   memset(sInFifo.Get(), 0, sInFifo.GetSize() * sizeof(double));
   sOutFifo.Resize(std::max(nPlugOutputs, 1) * APP_SIGNAL_VECTOR_SIZE);
   memset(sOutFifo.Get(), 0, sOutFifo.GetSize() * sizeof(double));
+  sInRoutes.Resize(std::max(nPlugInputs, 1));
+  sOutRoutes.Resize(std::max(nPlugOutputs, 1));
+  sInPeaks.Resize(std::max(nPlugInputs, 1));
+  sOutPeaks.Resize(std::max(nPlugOutputs, 1));
   DBGMSG("stream opened with buffer size %i%s\n", mBufferSize, sUseFifo ? " (not a multiple of the signal vector size, using FIFO)" : "");
 
+  // One pointer per plug-in channel, into the vector buffers. Reset the lists so they don't grow each
+  // time audio is reinitialised. Input pointers are set to null in the callback for inputs that aren't
+  // routed, to disconnect them
   mInputBufPtrs.Empty();
   mOutputBufPtrs.Empty();
 
   for (int i = 0; i < nPlugInputs; i++)
-  {
-    mInputBufPtrs.Add(nullptr); //will be set in callback
-  }
+    mInputBufPtrs.Add(sInFifo.Get() + i * APP_SIGNAL_VECTOR_SIZE);
 
   for (int i = 0; i < nPlugOutputs; i++)
-  {
-    mOutputBufPtrs.Add(nullptr); //will be set in callback
-  }
-    
+    mOutputBufPtrs.Add(sOutFifo.Get() + i * APP_SIGNAL_VECTOR_SIZE);
+
+  SetLiveChannelMap(ERoute::kInput, newState.mInputMap);
+  SetLiveChannelMap(ERoute::kOutput, newState.mOutputMap);
+
   if (mDAC->startStream() != RTAUDIO_NO_ERROR)
   {
     DBGMSG("Error starting stream: %s\n", mDAC->getErrorText().c_str());
     return false;
   }
 
-  mActiveState = mState;
+  mActiveState = newState;
+
+  // Keep the validated routing, unless it was made for a fallback device
+  if (preferredDevices)
+  {
+    mState.mInputMap = newState.mInputMap;
+    mState.mOutputMap = newState.mOutputMap;
+  }
 
   return true;
 }
@@ -942,100 +952,140 @@ int IPlugAPPHost::AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_
 {
   IPlugAPPHost* _this = (IPlugAPPHost*) pUserData;
 
-  int nins = _this->GetPlug()->MaxNChannels(ERoute::kInput);
-  int nouts = _this->GetPlug()->MaxNChannels(ERoute::kOutput);
-  const int nStreamIns = sNStreamInputChans; // May be fewer than nins
-  const int nStreamOuts = sNStreamOutputChans; // May be fewer than nouts
-  
+  const int nins = _this->GetPlug()->MaxNChannels(ERoute::kInput);
+  const int nouts = _this->GetPlug()->MaxNChannels(ERoute::kOutput);
   double* pInputBufferD = static_cast<double*>(pInputBuffer);
   double* pOutputBufferD = static_cast<double*>(pOutputBuffer);
+  const int nStreamIns = pInputBufferD ? sNStreamInputChans : 0;
+  const int nStreamOuts = sNStreamOutputChans;
+  constexpr int vs = APP_SIGNAL_VECTOR_SIZE;
 
   bool startWait = _this->mVecWait >= APP_N_VECTOR_WAIT; // wait APP_N_VECTOR_WAIT * iovs before processing audio, to avoid clicks
   bool doFade = _this->mVecWait == APP_N_VECTOR_WAIT || _this->mAudioEnding;
-  
+
+  // Plug-in outputs are mixed into the device outputs, so device channels nothing is routed to are silent
+  memset(pOutputBufferD, 0, nFrames * nStreamOuts * sizeof(double));
+
   if (startWait && !_this->mAudioDone)
   {
     if (doFade)
       ApplyFades(pInputBufferD, nStreamIns, nFrames, _this->mAudioEnding);
-    
-    // see sUseFifo
-    const bool useFifo = sUseFifo || (nFrames % APP_SIGNAL_VECTOR_SIZE) != 0;
 
-    if (useFifo)
+    // Take the routing once per callback, so that it can't change part way through
+    int* pInRoutes = sInRoutes.Get();
+    int* pOutRoutes = sOutRoutes.Get();
+    float* pInPeaks = sInPeaks.Get();
+    float* pOutPeaks = sOutPeaks.Get();
+
+    for (int c = 0; c < nins; c++)
     {
-      for (int i = 0; i < nFrames; i++)
+      const int route = _this->GetLiveRoute(ERoute::kInput, c);
+      pInRoutes[c] = route < nStreamIns ? route : -1;
+      // A null input pointer disconnects the plug-in's input, see IPlugAPP::AppProcess
+      _this->mInputBufPtrs.Set(c, pInRoutes[c] >= 0 ? sInFifo.Get() + c * vs : nullptr);
+      pInPeaks[c] = 0.f;
+    }
+
+    for (int c = 0; c < nouts; c++)
+    {
+      const int route = _this->GetLiveRoute(ERoute::kOutput, c);
+      pOutRoutes[c] = route < nStreamOuts ? route : -1;
+      pOutPeaks[c] = 0.f;
+    }
+
+    double* pInVec = sInFifo.Get();
+    double* pOutVec = sOutFifo.Get();
+
+    auto peakOf = [](const double* pBuf, int n, float peak) {
+      for (int i = 0; i < n; i++)
+        peak = std::max(peak, static_cast<float>(std::fabs(pBuf[i])));
+      return peak;
+    };
+
+    auto processVector = [&]() {
+      for (int c = 0; c < nins; c++)
+        pInPeaks[c] = peakOf(pInVec + c * vs, vs, pInPeaks[c]);
+
+      _this->mIPlug->AppProcess(_this->mInputBufPtrs.GetList(), _this->mOutputBufPtrs.GetList(), vs);
+      _this->mSamplesElapsed += vs;
+
+      for (int c = 0; c < nouts; c++)
+        pOutPeaks[c] = peakOf(pOutVec + c * vs, vs, pOutPeaks[c]);
+    };
+
+    // see sUseFifo
+    if (!sUseFifo && (nFrames % vs) == 0 && _this->mBufIndex == 0)
+    {
+      for (uint32_t offset = 0; offset < nFrames; offset += vs)
       {
-        const uint32_t idx = _this->mBufIndex % APP_SIGNAL_VECTOR_SIZE;
-
-        // plug-in inputs beyond the device's channels reuse the last device channel, as below
         for (int c = 0; c < nins; c++)
-          sInFifo.Get()[c * APP_SIGNAL_VECTOR_SIZE + idx] = nStreamIns > 0 ? pInputBufferD[std::min(c, nStreamIns - 1) * nFrames + i] : 0.;
-
-        for (int c = 0; c < nStreamOuts; c++)
-          pOutputBufferD[c * nFrames + i] = sOutFifo.Get()[c * APP_SIGNAL_VECTOR_SIZE + idx] * APP_MULT;
-
-        _this->mBufIndex = idx + 1;
-
-        if (_this->mBufIndex == APP_SIGNAL_VECTOR_SIZE)
         {
-          for (int c = 0; c < nins; c++)
-            _this->mInputBufPtrs.Set(c, sInFifo.Get() + c * APP_SIGNAL_VECTOR_SIZE);
+          double* pDst = pInVec + c * vs;
 
-          for (int c = 0; c < nouts; c++)
-            _this->mOutputBufPtrs.Set(c, sOutFifo.Get() + c * APP_SIGNAL_VECTOR_SIZE);
+          if (pInRoutes[c] >= 0)
+            memcpy(pDst, pInputBufferD + pInRoutes[c] * nFrames + offset, vs * sizeof(double));
+          else
+            memset(pDst, 0, vs * sizeof(double));
+        }
 
-          _this->mIPlug->AppProcess(_this->mInputBufPtrs.GetList(), _this->mOutputBufPtrs.GetList(), APP_SIGNAL_VECTOR_SIZE);
-          _this->mSamplesElapsed += APP_SIGNAL_VECTOR_SIZE;
+        processVector();
+
+        for (int c = 0; c < nouts; c++)
+        {
+          if (pOutRoutes[c] < 0)
+            continue;
+
+          double* pDst = pOutputBufferD + pOutRoutes[c] * nFrames + offset;
+          const double* pSrc = pOutVec + c * vs;
+
+          for (int i = 0; i < vs; i++)
+            pDst[i] += pSrc[i] * APP_MULT;
+        }
+      }
+    }
+    else
+    {
+      for (uint32_t i = 0; i < nFrames; i++)
+      {
+        const uint32_t idx = _this->mBufIndex;
+
+        for (int c = 0; c < nins; c++)
+          pInVec[c * vs + idx] = pInRoutes[c] >= 0 ? pInputBufferD[pInRoutes[c] * nFrames + i] : 0.;
+
+        for (int c = 0; c < nouts; c++)
+        {
+          if (pOutRoutes[c] >= 0)
+            pOutputBufferD[pOutRoutes[c] * nFrames + i] += pOutVec[c * vs + idx] * APP_MULT;
+        }
+
+        if (++_this->mBufIndex == vs)
+        {
+          processVector();
           _this->mBufIndex = 0;
         }
       }
     }
-    else for (int i = 0; i < nFrames; i++)
+
+    // Publish the peaks for the meters, which reset them when they read them
+    for (int c = 0; c < nins; c++)
     {
-      _this->mBufIndex %= APP_SIGNAL_VECTOR_SIZE;
-
-      if (_this->mBufIndex == 0)
-      {
-        // Plug-in inputs beyond the device's channels reuse the last device channel
-        // (mono input -> both sides), or silence if the device has no inputs
-        for (int c = 0; c < nins; c++)
-        {
-          double* pIn = nStreamIns > 0 ? pInputBufferD + (std::min(c, nStreamIns - 1) * nFrames) + i
-                                       : sSilence.Get() + i;
-          _this->mInputBufPtrs.Set(c, pIn);
-        }
-        
-        // Plug-in outputs beyond the device's channels are discarded
-        for (int c = 0; c < nouts; c++)
-        {
-          double* pOut = c < nStreamOuts ? pOutputBufferD + (c * nFrames) + i : sDiscard.Get() + i;
-          _this->mOutputBufPtrs.Set(c, pOut);
-        }
-        
-        _this->mIPlug->AppProcess(_this->mInputBufPtrs.GetList(), _this->mOutputBufPtrs.GetList(), APP_SIGNAL_VECTOR_SIZE);
-
-        _this->mSamplesElapsed += APP_SIGNAL_VECTOR_SIZE;
-      }
-      
-      for (int c = 0; c < nStreamOuts; c++)
-      {
-        pOutputBufferD[c * nFrames + i] *= APP_MULT;
-      }
-
-      _this->mBufIndex++;
+      if (pInPeaks[c] > _this->mInputPeaks[c].load(std::memory_order_relaxed))
+        _this->mInputPeaks[c].store(pInPeaks[c], std::memory_order_relaxed);
     }
-    
+
+    for (int c = 0; c < nouts; c++)
+    {
+      if (pOutPeaks[c] > _this->mOutputPeaks[c].load(std::memory_order_relaxed))
+        _this->mOutputPeaks[c].store(pOutPeaks[c], std::memory_order_relaxed);
+    }
+
     if (doFade)
       ApplyFades(pOutputBufferD, nStreamOuts, nFrames, _this->mAudioEnding);
-    
+
     if (_this->mAudioEnding)
       _this->mAudioDone = true;
   }
-  else
-  {
-    memset(pOutputBufferD, 0, nFrames * nStreamOuts * sizeof(double));
-  }
-  
+
   _this->mVecWait = std::min(_this->mVecWait + 1, uint32_t(APP_N_VECTOR_WAIT + 1));
 
   return 0;
@@ -1077,4 +1127,249 @@ void IPlugAPPHost::MIDICallback(double deltatime, std::vector<uint8_t>* pMsg, vo
 void IPlugAPPHost::ErrorCallback(RtAudioErrorType type, const std::string &errorText)
 {
   std::cerr << "\nerrorCallback: " << errorText << "\n\n";
+
+  // Called on a driver thread. CheckDevices restarts audio, with another device if necessary
+  if (type == RTAUDIO_DEVICE_DISCONNECT && sInstance)
+    sInstance->mAudioDeviceLost = true;
+}
+
+
+std::vector<int> IPlugAPPHost::DefaultChannelMap(ERoute direction, int nPlugChans, int nDeviceChans) const
+{
+  std::vector<int> map(std::max(nPlugChans, 0), 0);
+
+  // Instruments don't use their inputs unless the user routes them
+  if (direction == ERoute::kInput && mIPlug->IsInstrument())
+    return map;
+
+  for (int i = 0; i < nPlugChans; i++)
+  {
+    if (i < nDeviceChans)
+      map[i] = i + 1;
+    else if (direction == ERoute::kInput && nDeviceChans == 1)
+      map[i] = 1; // a mono input feeds every plug-in input
+  }
+
+  return map;
+}
+
+void IPlugAPPHost::ValidateChannelMap(ERoute direction, std::vector<int>& map, int nDeviceChans) const
+{
+  const int nPlugChans = mIPlug->MaxNChannels(direction);
+  const bool valid = static_cast<int>(map.size()) == nPlugChans &&
+                     std::all_of(map.begin(), map.end(), [&](int chan) { return chan >= 0 && chan <= nDeviceChans; });
+
+  if (!valid)
+    map = DefaultChannelMap(direction, nPlugChans, nDeviceChans);
+}
+
+void IPlugAPPHost::SetLiveChannelMap(ERoute direction, const std::vector<int>& map)
+{
+  auto& routes = direction == ERoute::kInput ? mInputRoutes : mOutputRoutes;
+
+  for (size_t i = 0; i < routes.size(); i++)
+    routes[i].store(i < map.size() ? map[i] - 1 : -1, std::memory_order_relaxed);
+
+  // Keep the active state in step, so that the dialog doesn't restart audio for a change already heard
+  if (direction == ERoute::kInput)
+    mActiveState.mInputMap = map;
+  else
+    mActiveState.mOutputMap = map;
+}
+
+int IPlugAPPHost::GetNStreamChannels(ERoute direction) const
+{
+  return direction == ERoute::kInput ? sNStreamInputChans : sNStreamOutputChans;
+}
+
+bool IPlugAPPHost::StateDevicesAreActive() const
+{
+  return mDAC && mDAC->isStreamRunning() &&
+         mState.mAudioDriverType == mActiveState.mAudioDriverType &&
+         std::string_view(GetPreferredInputDevName()) == mActiveState.mAudioInDev.Get() &&
+         std::string_view(mState.mAudioOutDev.Get()) == mActiveState.mAudioOutDev.Get();
+}
+
+// A string that changes when MIDI ports are added or removed. Cheap enough to call every second
+static std::string GetMidiDeviceSignature(RtMidiIn* pMidiIn, RtMidiOut* pMidiOut)
+{
+  std::string sig;
+#ifdef OS_MAC
+  // Ask Core MIDI directly: RtMidi's port queries run the main run loop, which mustn't happen in a timer
+  auto addEndpoint = [&sig](MIDIEndpointRef endpoint) {
+    SInt32 uid = 0;
+    MIDIObjectGetIntegerProperty(endpoint, kMIDIPropertyUniqueID, &uid);
+    sig += std::to_string(uid) + ",";
+  };
+
+  for (ItemCount i = 0; i < MIDIGetNumberOfSources(); i++)
+    addEndpoint(MIDIGetSource(i));
+
+  sig += "|";
+
+  for (ItemCount i = 0; i < MIDIGetNumberOfDestinations(); i++)
+    addEndpoint(MIDIGetDestination(i));
+#else
+  if (pMidiIn)
+  {
+    for (unsigned int i = 0; i < pMidiIn->getPortCount(); i++)
+      sig += pMidiIn->getPortName(i) + "\n";
+  }
+
+  sig += "|";
+
+  if (pMidiOut)
+  {
+    for (unsigned int i = 0; i < pMidiOut->getPortCount(); i++)
+      sig += pMidiOut->getPortName(i) + "\n";
+  }
+#endif
+  return sig;
+}
+
+#ifdef OS_LINUX
+// A string that changes when ALSA sound cards are added or removed
+static std::string GetAlsaCardSignature()
+{
+  std::string sig;
+  int card = -1;
+
+  while (snd_card_next(&card) == 0 && card >= 0)
+  {
+    char* pName = nullptr;
+    sig += std::to_string(card) + ":";
+
+    if (snd_card_get_name(card, &pName) == 0 && pName)
+    {
+      sig += pName;
+      free(pName);
+    }
+
+    sig += "\n";
+  }
+
+  return sig;
+}
+#endif
+
+void IPlugAPPHost::CheckDevices()
+{
+  if (mNoIO || IsScreenshotMode() || mExiting)
+    return;
+
+  // Changes the OS doesn't tell us about are found by polling
+#ifdef OS_LINUX
+  if (mState.mAudioDriverType == kDeviceAlsa)
+  {
+    std::string sig = GetAlsaCardSignature();
+
+    if (sig != mAudioDeviceSignature)
+    {
+      if (!mAudioDeviceSignature.empty())
+        mAudioDevicesChanged = true;
+
+      mAudioDeviceSignature = std::move(sig);
+    }
+  }
+#endif
+
+  {
+    std::string sig = GetMidiDeviceSignature(mMidiIn.get(), mMidiOut.get());
+
+    if (sig != mMidiDeviceSignature)
+    {
+      if (!mMidiDeviceSignature.empty())
+        mMidiDevicesChanged = true;
+
+      mMidiDeviceSignature = std::move(sig);
+    }
+  }
+
+  const uint32_t now = GetTickCount();
+  const bool deviceLost = mAudioDeviceLost.exchange(false);
+
+  if (mAudioDevicesChanged.exchange(false) || mMidiDevicesChanged.exchange(false) || deviceLost)
+  {
+    mDeviceRescanPending = true;
+    mDeviceRescanTime = now + kDeviceSettleTimeMs;
+  }
+
+  if (!mDeviceRescanPending || static_cast<int32_t>(now - mDeviceRescanTime) < 0)
+    return;
+
+  mDeviceRescanPending = false;
+  DBGMSG("Audio/MIDI devices changed, rescanning\n");
+
+  // Audio
+  if (mDAC)
+  {
+    ProbeAudioIO();
+
+    bool restart = false;
+
+    // While the user is switching driver in the preferences, leave the stream alone
+    const bool switchingDriver = mPrefsDlg && mState.mAudioDriverType != mActiveState.mAudioDriverType;
+
+    if (mWantAudio && !switchingDriver)
+    {
+      if (!mDAC->isStreamRunning())
+      {
+        restart = true; // the device was disconnected, or none was available before
+      }
+      else
+      {
+        auto isConnected = [this](const WDL_String& name) { return GetAudioDeviceID(name.Get()).has_value(); };
+        const bool usesInput = GetPlug()->MaxNChannels(ERoute::kInput) > 0;
+
+        // The driver didn't report the device being disconnected
+        if ((usesInput && !isConnected(mActiveState.mAudioInDev)) || !isConnected(mActiveState.mAudioOutDev))
+          restart = true;
+
+        // A preferred device that wasn't connected is back (not while the user is changing them)
+        auto isBack = [&](const WDL_String& preferred, const WDL_String& active) {
+          return std::string_view(preferred.Get()) != active.Get() && isConnected(preferred);
+        };
+
+        if (!mPrefsDlg && (isBack(WDL_String(GetPreferredInputDevName()), mActiveState.mAudioInDev) || isBack(mState.mAudioOutDev, mActiveState.mAudioOutDev)))
+          restart = true;
+      }
+    }
+
+    if (restart)
+    {
+      DBGMSG("Restarting audio\n");
+      CloseAudio();
+      TryToChangeAudio(false);
+    }
+
+    if (mPrefsDlg)
+      PopulateDriverSpecificControls(mPrefsDlg);
+  }
+
+  // MIDI
+  if (mMidiIn && mMidiOut)
+  {
+    ProbeMidiIO();
+
+    auto update = [this](ERoute direction, const WDL_String& preferred, std::string& openName) {
+      const auto& names = direction == ERoute::kInput ? mMidiInputDevNames : mMidiOutputDevNames;
+      const bool openIsConnected = std::find(names.begin(), names.end(), openName) != names.end();
+      const bool preferredIsConnected = std::find(names.begin(), names.end(), std::string(preferred.Get())) != names.end();
+
+      // (Re)open the preferred port if it was connected, or close the open one if it was disconnected
+      const bool preferredIsOff = std::string_view(preferred.Get()) == OFF_TEXT;
+
+      if ((preferredIsConnected && !preferredIsOff && openName != preferred.Get()) || (!openName.empty() && !openIsConnected))
+      {
+        DBGMSG("MIDI %s: %s\n", direction == ERoute::kInput ? "input" : "output", preferredIsConnected ? preferred.Get() : "disconnected");
+        SelectMIDIDevice(direction, preferred.Get());
+      }
+    };
+
+    update(ERoute::kInput, mState.mMidiInDev, mOpenMidiInDev);
+    update(ERoute::kOutput, mState.mMidiOutDev, mOpenMidiOutDev);
+
+    if (mPrefsDlg)
+      PopulateMidiDialogs(mPrefsDlg);
+  }
 }

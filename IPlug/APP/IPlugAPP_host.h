@@ -34,6 +34,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <atomic>
 
 #include "wdltypes.h"
 #include "wdlstring.h"
@@ -105,47 +106,28 @@ public:
     uint32_t mMidiInChan;
     uint32_t mMidiOutChan;
     
-    uint32_t mAudioInChanL;
-    uint32_t mAudioInChanR;
-    uint32_t mAudioOutChanL;
-    uint32_t mAudioOutChanR;
-    
+    /** Per plug-in input channel: the 1-based device input channel that feeds it, or 0 for none */
+    std::vector<int> mInputMap;
+    /** Per plug-in output channel: the 1-based device output channel it plays on, or 0 for none.
+     * Several plug-in outputs routed to the same device channel are summed */
+    std::vector<int> mOutputMap;
+
     AppState()
     : mAudioInDev(DEFAULT_INPUT_DEV)
     , mAudioOutDev(DEFAULT_OUTPUT_DEV)
     , mMidiInDev(OFF_TEXT)
     , mMidiOutDev(OFF_TEXT)
     , mAudioDriverType(0) // DirectSound / CoreAudio by default
-    , mBufferSize(512)
     , mAudioSR(44100)
+    , mBufferSize(512)
     , mMidiInChan(0)
     , mMidiOutChan(0)
-    
-    , mAudioInChanL(1)
-    , mAudioInChanR(2)
-    , mAudioOutChanL(1)
-    , mAudioOutChanR(2)
     {
     }
-    
-    AppState (const AppState& obj)
-    : mAudioInDev(obj.mAudioInDev.Get())
-    , mAudioOutDev(obj.mAudioOutDev.Get())
-    , mMidiInDev(obj.mMidiInDev.Get())
-    , mMidiOutDev(obj.mMidiOutDev.Get())
-    , mAudioDriverType(obj.mAudioDriverType)
-    , mBufferSize(obj.mBufferSize)
-    , mAudioSR(obj.mAudioSR)
-    , mMidiInChan(obj.mMidiInChan)
-    , mMidiOutChan(obj.mMidiOutChan)
-    
-    , mAudioInChanL(obj.mAudioInChanL)
-    , mAudioInChanR(obj.mAudioInChanR)
-    , mAudioOutChanL(obj.mAudioOutChanL)
-    , mAudioOutChanR(obj.mAudioOutChanR)
-    {
-    }
-    
+
+    AppState(const AppState&) = default;
+    AppState& operator=(const AppState&) = default;
+
     bool operator==(const AppState& rhs) const {
       return (rhs.mAudioDriverType == mAudioDriverType &&
               rhs.mBufferSize == mBufferSize &&
@@ -156,10 +138,8 @@ public:
               (std::string_view(rhs.mAudioOutDev.Get()) == mAudioOutDev.Get()) &&
               (std::string_view(rhs.mMidiInDev.Get()) == mMidiInDev.Get()) &&
               (std::string_view(rhs.mMidiOutDev.Get()) == mMidiOutDev.Get()) &&
-              rhs.mAudioInChanL == mAudioInChanL &&
-              rhs.mAudioInChanR == mAudioInChanR &&
-              rhs.mAudioOutChanL == mAudioOutChanL &&
-              rhs.mAudioOutChanR == mAudioOutChanR
+              rhs.mInputMap == mInputMap &&
+              rhs.mOutputMap == mOutputMap
       );
     }
     bool operator!=(const AppState& rhs) const { return !operator==(rhs); }
@@ -240,8 +220,66 @@ public:
   bool MIDISettingsInStateAreEqual(AppState& os, AppState& ns);
 
   bool TryToChangeAudioDriverType();
-  bool TryToChangeAudio();
+
+  /** Starts audio with the devices in mState. If one of them isn't connected the system default is
+   * used instead, without changing mState, so that the preferred device is used again when it returns
+   * @param interactive If true, a message box is shown when no usable device is found
+   * @return true if the stream started */
+  bool TryToChangeAudio(bool interactive = true);
+
+  /** Opens a MIDI port by name. If the port isn't connected it is left closed, but stays the preferred
+   * port in mState and is opened when it is connected (see CheckDevices) */
   bool SelectMIDIDevice(ERoute direction, const char* portName);
+
+  /** @return The default routing for a plug-in with nPlugChans channels on a device with nDeviceChans:
+   * plug-in channel n -> device channel n. A mono input device feeds every plug-in input. Instruments
+   * have no inputs routed by default */
+  std::vector<int> DefaultChannelMap(ERoute direction, int nPlugChans, int nDeviceChans) const;
+
+  /** Makes a routing map valid for the plug-in and a device with nDeviceChans channels, resetting it to
+   * the default if it is the wrong size or uses channels the device doesn't have */
+  void ValidateChannelMap(ERoute direction, std::vector<int>& map, int nDeviceChans) const;
+
+  /** Applies a routing map to the running stream without restarting it. Every device channel is open
+   * (see InitAudio), so any map is valid while the stream runs */
+  void SetLiveChannelMap(ERoute direction, const std::vector<int>& map);
+
+  /** @return The device channel (0-based) feeding/fed by a plug-in channel, or -1 if not routed. Realtime safe */
+  int GetLiveRoute(ERoute direction, int plugChan) const
+  {
+    const auto& routes = direction == ERoute::kInput ? mInputRoutes : mOutputRoutes;
+    return plugChan < static_cast<int>(routes.size()) ? routes[plugChan].load(std::memory_order_relaxed) : -1;
+  }
+
+  /** @return The peak level of a plug-in channel since the last call, and resets it. Called on the main thread */
+  float GetAndResetPeak(ERoute direction, int plugChan)
+  {
+    auto& peaks = direction == ERoute::kInput ? mInputPeaks : mOutputPeaks;
+    return plugChan < static_cast<int>(peaks.size()) ? peaks[plugChan].exchange(0.f, std::memory_order_relaxed) : 0.f;
+  }
+
+  /** @return The name of the input device to use. ASIO has one device, so it's the output device */
+  const char* GetPreferredInputDevName() const
+  {
+#ifdef OS_WIN
+    if (mState.mAudioDriverType == kDeviceASIO)
+      return mState.mAudioOutDev.Get();
+#endif
+    return mState.mAudioInDev.Get();
+  }
+
+  /** @return The number of device channels open in the stream, from the device's first channel */
+  int GetNStreamChannels(ERoute direction) const;
+
+  /** @return true if the stream is open with the devices selected in mState, so routing changes can be heard immediately */
+  bool StateDevicesAreActive() const;
+
+  /** Called when the OS reports that audio or MIDI devices were added or removed */
+  void NotifyDevicesChanged() { mAudioDevicesChanged = true; mMidiDevicesChanged = true; }
+
+  /** Called periodically on the main thread (see MainDlgProc). Rescans audio and MIDI devices when they
+   * change, recovers if the audio device was disconnected, and reopens preferred devices when they return */
+  void CheckDevices();
   
   static int AudioCallback(void* pOutputBuffer, void* pInputBuffer, uint32_t nFrames, double streamTime, RtAudioStreamStatus status, void* pUserData);
   static void MIDICallback(double deltatime, std::vector<uint8_t>* pMsg, void* pUserData);
@@ -249,6 +287,7 @@ public:
 
   static WDL_DLGRET PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
   static WDL_DLGRET MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
+  static WDL_DLGRET RoutingPanelProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
   IPlugAPP* GetPlug() { return mIPlug.get(); }
 private:
@@ -287,9 +326,39 @@ private:
   std::vector<uint32_t> mAudioOutputDevIDs;
   std::vector<std::string> mMidiInputDevNames;
   std::vector<std::string> mMidiOutputDevNames;
-  
+
+  /** Names of the MIDI ports that are actually open, which can differ from mState if a port isn't connected */
+  std::string mOpenMidiInDev;
+  std::string mOpenMidiOutDev;
+
   WDL_PtrList<double> mInputBufPtrs;
   WDL_PtrList<double> mOutputBufPtrs;
+
+  /** The live routing used by the audio callback, sized to the plug-in's channels, see GetLiveRoute */
+  std::vector<std::atomic<int>> mInputRoutes;
+  std::vector<std::atomic<int>> mOutputRoutes;
+
+  /** Peak levels per plug-in channel, written by the audio callback and read by the meters */
+  std::vector<std::atomic<float>> mInputPeaks;
+  std::vector<std::atomic<float>> mOutputPeaks;
+
+  /** Set from OS/driver threads when devices change, handled on the main thread by CheckDevices */
+  std::atomic<bool> mAudioDevicesChanged {false};
+  std::atomic<bool> mMidiDevicesChanged {false};
+  std::atomic<bool> mAudioDeviceLost {false};
+  /** Set when a MIDI input stops, so the plug-in is sent all notes off on the audio thread */
+  std::atomic<bool> mSendAllNotesOff {false};
+
+  /** Change detection for devices the OS doesn't notify about (see CheckDevices) */
+  std::string mMidiDeviceSignature;
+  std::string mAudioDeviceSignature;
+  /** Main thread time (ms) when a pending device change will be handled; lets devices settle after they appear */
+  uint32_t mDeviceRescanTime = 0;
+  bool mDeviceRescanPending = false;
+  /** true once audio has been requested, so a stopped stream is restarted when a device returns */
+  bool mWantAudio = false;
+  /** The preferences dialog while it's open, so that it can be refreshed when devices change */
+  HWND mPrefsDlg = nullptr;
   
   friend class IPlugAPP;
 };

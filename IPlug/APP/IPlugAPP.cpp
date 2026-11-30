@@ -159,11 +159,43 @@ void IPlugAPP::SendSysexMsgFromUI(const ISysEx& msg)
 
 void IPlugAPP::AppProcess(double** inputs, double** outputs, int nFrames)
 {
-  SetChannelConnections(ERoute::kInput, 0, MaxNChannels(ERoute::kInput), !IsInstrument()); //TODO: go elsewhere - enable inputs
-  SetChannelConnections(ERoute::kOutput, 0, MaxNChannels(ERoute::kOutput), true); //TODO: go elsewhere
-  AttachBuffers(ERoute::kInput, 0, NChannelsConnected(ERoute::kInput), inputs, GetBlockSize());
-  AttachBuffers(ERoute::kOutput, 0, NChannelsConnected(ERoute::kOutput), outputs, GetBlockSize());
-  
+  // Inputs the user hasn't routed a device channel to are null, and disconnected, so that the plug-in
+  // can tell (IsChannelConnected). Their buffers are zeroed. Outputs are always connected
+  const int nInputs = MaxNChannels(ERoute::kInput);
+  bool allInputsConnected = true;
+
+  for (int i = 0; i < nInputs; i++)
+  {
+    const bool connected = inputs[i] != nullptr;
+    allInputsConnected &= connected;
+
+    if (IsChannelConnected(ERoute::kInput, i) != connected)
+      SetChannelConnections(ERoute::kInput, i, 1, connected);
+  }
+
+  if (!allInputsConnected)
+    ZeroScratchBuffers();
+
+  for (int i = 0; i < nInputs; i++)
+  {
+    if (inputs[i])
+      AttachBuffers(ERoute::kInput, i, 1, &inputs[i], GetBlockSize());
+  }
+
+  SetChannelConnections(ERoute::kOutput, 0, MaxNChannels(ERoute::kOutput), true);
+  AttachBuffers(ERoute::kOutput, 0, MaxNChannels(ERoute::kOutput), outputs, GetBlockSize());
+
+  // A MIDI input was closed or disconnected: stop notes it started
+  if (mAppHost->mSendAllNotesOff.exchange(false))
+  {
+    for (int chan = 0; chan < 16; chan++)
+    {
+      IMidiMsg msg;
+      msg.MakeControlChangeMsg(IMidiMsg::kAllNotesOff, 0., chan);
+      ProcessMidiMsg(msg);
+    }
+  }
+
   if (mMidiMsgsFromCallback.ElementsAvailable())
   {
     IMidiMsg msg;
