@@ -104,7 +104,8 @@ void IPlugFaust::SetSampleRate(double sampleRate)
 
 void IPlugFaust::ProcessMidiMsg(const IMidiMsg& msg)
 {
-  // Messages are only dropped while the DSP is being replaced. The new DSP has no sounding voices, so a dropped note-off can't leave a stuck note
+  // Messages are only dropped while the DSP is being replaced. The new DSP has no sounding voices, so a dropped note-off can't leave a stuck note.
+  // A note-on that arrives during the swap is lost
   ScopedDSPUser user(mDSPGuard);
 
   if (user.IsEntered() && mMidiHandler)
@@ -217,11 +218,13 @@ void IPlugFaust::SetParameterValue(const char* labelOrPath, double value)
   if (!user.IsEntered())
     return;
 
-  for (auto& p : mParams)
+  for (int i = 0; i < NParams(); i++)
   {
+    const Param& p = mParams[i];
+
     if (p.path == labelOrPath || strcmp(p.param->GetName(), labelOrPath) == 0)
     {
-      *p.zone = static_cast<FAUSTFLOAT>(value);
+      WriteZoneUnguarded(i, value); // like the index overload, so for menus and radio buttons the value is the enum index
       return;
     }
   }
@@ -330,8 +333,9 @@ void IPlugFaust::RelinkParams()
 
   bool changed = mPlugParamEndIdx != prevEndIdx;
 
-  // Only parameters whose definition changed are re-initialized. Re-initializing a parameter isn't thread safe (the host may be using it
-  // on the audio thread), so this keeps the risk to recompilations that actually change the parameters
+  // Only parameters whose definition changed are re-initialized. Re-initializing a parameter isn't thread safe: IParam::Init() replaces its
+  // shape and display texts, which the host may be using on another thread (e.g. converting automation on the audio thread, or getting a
+  // display string). So this keeps the risk to recompilations that actually change the parameters, which is a development-time workflow
   for (int p = 0; p < mPlugParamEndIdx; p++)
   {
     IParam* pPlugParam = mPlug->GetParam(mPlugParamStartIdx + p);

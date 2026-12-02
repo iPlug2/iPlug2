@@ -44,3 +44,5 @@ cmake --build build-faust-ios --config Debug --target IPlugFaustDSP-ios-app -- -
 Security: when the interpreter is shipped, the plug-in compiles whatever is in the .dsp file it loads, and whatever that imports from the library paths. Only load DSP code from locations users can't write to by accident (e.g. the bundle), unless loading user code is the point.
 
 Limitations: soundfiles are not supported (a DSP that uses them outputs silence), and the interpreter is much slower than compiled code.
+
+Live recompilation is meant for development. While the new DSP is swapped in, the plug-in outputs silence for up to one block (which can click) and drops MIDI messages, so a note-on that arrives at that moment is lost. If the recompile changes parameter definitions (names, ranges, menu items), they are re-initialized while the host may be using them, which isn't thread safe. Recompiling with the same parameters doesn't touch them.

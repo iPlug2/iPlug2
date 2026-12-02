@@ -124,7 +124,8 @@ public:
    * @param maxNOutputs Maximum number of output channels */
   void SetMaxChannelCount(int maxNInputs, int maxNOutputs);
 
-  /** Call this from the plug-in's OnReset() */
+  /** Call this from the plug-in's OnReset(). It re-initializes the DSP, waiting for a block that is being processed to finish first,
+   * so don't call it from ProcessBlock() */
   void SetSampleRate(double sampleRate);
 
   /** Call this from the plug-in's ProcessMidiMsg() */
@@ -167,12 +168,13 @@ public:
 
   /** Set a Faust widget's value via its parameter index (0...NParams()-1)
    * @param faustParamIdx The index of the Faust parameter
-   * @param value The non-normalized value */
+   * @param value The non-normalized value (for menus and radio buttons, the index of the item) */
   void SetParameterValue(int faustParamIdx, double value);
 
   /** Set a Faust widget's value via its label or full path (e.g. "freq" or "/synth/freq"). This doesn't update linked IPlug parameters.
+   * It compares strings to find the widget, so it is not meant for the audio thread: use the index overload there.
    * @param labelOrPath The label or full path of the widget
-   * @param value The non-normalized value */
+   * @param value The non-normalized value (for menus and radio buttons, the index of the item) */
   void SetParameterValue(const char* labelOrPath, double value);
 
   /** Apply the values of all the parameters to the DSP (e.g. after dsp::init() has reset the zones) */
@@ -218,7 +220,8 @@ protected:
    * @param pMonoDSP The new DSP instance */
   void SetDSP(::dsp* pMonoDSP);
 
-  /** Destroys the DSP. Subclasses that own something the DSP depends on (e.g. the factory that created it) must call this in their destructor */
+  /** Destroys the DSP, waiting for a block that is being processed to finish first. Call it on the main thread.
+   * Subclasses that own something the DSP depends on (e.g. the factory that created it) must call this in their destructor */
   void ReleaseDSP();
 
   /** If SetDSP() re-initialized the linked plug-in parameters (i.e. the DSP was replaced), tell the host to re-read the parameter details.
@@ -248,7 +251,9 @@ private:
 
   /** Lets the audio thread (and other threads that touch the DSP) use the DSP without locking, while the main thread replaces it.
    * Users never block: TryEnter() fails while the DSP is being replaced and the caller skips its work.
-   * The replacing thread waits until current users have finished (at most one audio block), and keeps new ones out until it is done. */
+   * The replacing thread waits until current users have finished (at most one audio block), and keeps new ones out until it is done.
+   * It waits by yielding, so a user must not block (lock, allocate, do I/O) while it is entered, and must never replace the DSP itself.
+   * Replacing is for non-realtime threads only. */
   class DSPGuard
   {
   public:
@@ -349,7 +354,7 @@ private:
   // Set on the main thread, read by OnParamChange() on any thread
   std::atomic<int> mPlugParamStartIdx {-1}; // < 0 means not linked
   std::atomic<int> mPlugParamEndIdx {-1};
-  bool mParamsChanged = false; // set when linked parameters were re-initialized
+  bool mParamsChanged = false; // set when linked parameters were re-initialized. Main thread only (SetDSP() and InformHostIfParamsChanged())
 
   std::unique_ptr<Timer> mUITimer;
 };
