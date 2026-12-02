@@ -245,6 +245,19 @@ AAX_Result GetEffectDescriptions(AAX_ICollection* pC)
   err |= pDesc->AddProcPtr((void*) AAX_CEffectGUI_IPLUG::Create, kAAX_ProcPtrID_Create_EffectGUI);
 #endif
   
+  // Effect level properties
+  // By default the host may call GetChunk()/SetChunk() on non-main threads. Restoring state in an IPlug
+  // plug-in typically updates the UI (see OnRestoreState()), so ask for those calls on the main thread
+  AAX_IPropertyMap* pEffectProperties = pDesc->NewPropertyMap();
+  
+  if (pEffectProperties)
+  {
+    // The results are deliberately not added to err: this is a request, which a host may not support,
+    // and that should not prevent the effect from being registered
+    if (pEffectProperties->AddProperty(AAX_eProperty_RequiresChunkCallsOnMainThread, true) == AAX_SUCCESS)
+      pDesc->SetProperties(pEffectProperties);
+  }
+
   if (err == AAX_SUCCESS)
     err = pC->AddEffect(BUNDLE_ID, pDesc);
   
