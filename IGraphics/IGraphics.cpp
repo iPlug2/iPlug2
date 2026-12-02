@@ -412,6 +412,15 @@ void IGraphics::AttachPopupMenuControl(const IText& text, const IRECT& bounds)
 
 void IGraphics::RemovePopupMenuControl()
 {
+  if (mMouseOver == mPopupControl.get())
+    ClearMouseOver();
+
+  if (mKeyboardFocus == mPopupControl.get())
+    mKeyboardFocus = nullptr;
+
+  for (auto itr = mCapturedMap.begin(); itr != mCapturedMap.end();)
+    itr = itr->second == mPopupControl.get() ? mCapturedMap.erase(itr) : std::next(itr);
+
   mPopupControl = nullptr;
 }
 
@@ -1350,7 +1359,8 @@ void IGraphics::EnableKeyboardNavigation(bool enable)
 
 IControl* IGraphics::GetKeyboardFocus(int* pNodeIdx)
 {
-  if (mKeyboardFocus && mControls.Find(mKeyboardFocus) < 0)
+  // N.B. the pop-up menu control is not in the control stack, but it takes the focus while it is open
+  if (mKeyboardFocus && mKeyboardFocus != mPopupControl.get() && mControls.Find(mKeyboardFocus) < 0)
     mKeyboardFocus = nullptr;
 
   if (pNodeIdx)
@@ -1395,6 +1405,10 @@ void IGraphics::SetModalControl(IControl* pControl)
 
 IControl* IGraphics::GetModalControl()
 {
+  // A pop-up menu that is drawn by IGraphics is modal for as long as it is open
+  if (mPopupControl && mPopupControl->IsOpen())
+    return mPopupControl.get();
+
   if (mModalControl && mControls.Find(mModalControl) < 0)
     mModalControl = nullptr;
 
@@ -1676,7 +1690,7 @@ IControl* IGraphics::GetMouseControl(float x, float y, bool capture, bool mouseO
   
   int controlIdx = -1;
   
-  if (!pControl && mPopupControl && mPopupControl->GetExpanded())
+  if (!pControl && mPopupControl && mPopupControl->IsOpen())
     pControl = mPopupControl.get();
   
   if (!pControl && mTextEntryControl && mTextEntryControl->EditInProgress())

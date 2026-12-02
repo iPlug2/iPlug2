@@ -17,7 +17,7 @@ Defined in `IGraphics/IGraphicsStructs.h`. `InitAccessibleNode()` fills most of 
 
 | Field | Meaning |
 |---|---|
-| `role` | `EAccessibleRole`: None, Group, Label, Button, Toggle, Slider, ComboBox, RadioGroup, RadioButton, TabList, Tab, Meter, Image, TextInput |
+| `role` | `EAccessibleRole`: None, Group, Label, Button, Toggle, Slider, ComboBox, RadioGroup, RadioButton, TabList, Tab, Meter, Image, TextInput, Menu, MenuItem |
 | `label` | Name read first, e.g. "Cutoff". Not the value, not the role |
 | `valueText` | Value as spoken, e.g. "1.2 kHz". For Slider/ComboBox with a param, `InitAccessibleNode` uses the param display text plus its unit label |
 | `description` | Extra hint (tooltip by default when it differs from the label) |
@@ -27,6 +27,7 @@ Defined in `IGraphics/IGraphicsStructs.h`. `InitAccessibleNode()` fills most of 
 | `selected` | For RadioButton / Tab children |
 | `disabled` | Greyed out. Disabled nodes aren't focusable |
 | `focusable` | Takes keyboard focus. Defaults to "interactive role and not disabled and not `mIgnoreMouse`" |
+| `parent` | For nodes after the first: the index of the node it is a child of, which must come earlier in the list. Defaults to 0 (the control's own node). Use it for deeper trees, e.g. a sub-menu under a menu item (see `IPopupMenuControl::GetAccessibleNodes`) |
 
 Node 0 describes the control itself, and nodes 1..n become its children in the tree. If node 0's role is `None` or the list is empty, the control and all its nodes are hidden. Child *controls* (via `IContainerBase`) are separate: they nest under the closest exposed ancestor control, not under your extra nodes.
 
@@ -39,7 +40,7 @@ Node 0 describes the control itself, and nodes 1..n become its children in the t
 | `Click` | unused | Space/Return, VO+Space, UIA Invoke/Toggle |
 | `Increment` / `Decrement` | number of steps (1, or 10 for PgUp/PgDn) | arrows, VO+Up/Down, UIA RangeValue |
 | `SetValue` | new value in node units | Home/End, UIA SetValue |
-| `Focus` | unused | AT moving focus (usually handled by IGraphics) |
+| `Focus` | unused | AT moving focus. Return `false` (the default) and IGraphics moves the keyboard focus to the node. Return `true` if the control keeps track of the focus within itself and has moved it (see `IPopupMenuControl`) |
 
 The default implementation:
 - maps `nodeIdx` to `valIdx = max(0, nodeIdx - 1)`, and rejects it if that's `>= NVals()`;

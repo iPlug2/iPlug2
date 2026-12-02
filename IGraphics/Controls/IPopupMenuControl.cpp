@@ -16,1003 +16,1443 @@
 
 #include "IPopupMenuControl.h"
 
-#ifdef IGRAPHICS_NANOVG
-#include "nanovg.h"
-#endif
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 
 using namespace iplug;
 using namespace igraphics;
+
+namespace
+{
+constexpr int FADE_IN_DURATION = 80; // ms
+constexpr int FADE_OUT_DURATION = 120;
+constexpr int HOVER_DURATION = 150; // How long the mouse rests on an item before the sub-menus change to match it
+constexpr int SCROLL_INTERVAL = 50; // The time per item when the mouse is over a scroll arrow
+constexpr int TYPE_AHEAD_TIMEOUT = 1000;
+constexpr float MARGIN = 4.f; // The space that is kept between the menu and the edge of the area it can occupy
+constexpr float CELL_VPAD = 4.f; // The space above and below the text of a cell
+constexpr float SCROLL_ARROW_HEIGHT = 14.f;
+constexpr float COLUMN_GAP = 9.f; // The space between columns, which has a line down the middle
+constexpr float SUBMENU_OVERLAP = 3.f; // How far a sub-menu overlaps the panel it belongs to
+constexpr float MIN_PANEL_WIDTH = 60.f;
+constexpr float TITLE_TEXT_SCALE = 0.85f;
+
+/** An item that can be highlighted. N.B. that includes items with a sub-menu, which can't be chosen */
+bool IsSelectable(const IPopupMenu::Item* pItem)
+{
+  return pItem && pItem->GetEnabled() && !pItem->GetIsSeparator() && !pItem->GetIsTitle();
+}
+
+/** An item that is exposed to assistive technology */
+bool IsExposed(const IPopupMenu::Item* pItem)
+{
+  return pItem && !pItem->GetIsSeparator();
+}
+
+/** Compares byte by byte, so case is ignored for ASCII only. Other characters have to match exactly */
+bool StartsWithNoCase(const char* str, const char* prefix)
+{
+  for (; *prefix; str++, prefix++)
+  {
+    if (std::tolower(static_cast<unsigned char>(*str)) != std::tolower(static_cast<unsigned char>(*prefix)))
+      return false;
+  }
+
+  return true;
+}
+
+/** Stroke a line through three points, which is all that the ticks and arrows of a menu need */
+void StrokeLines(IGraphics& g, const IColor& color, float x1, float y1, float x2, float y2, float x3, float y3, const IBlend* pBlend)
+{
+  IStrokeOptions options;
+  options.mCapOption = ELineCap::Round;
+  options.mJoinOption = ELineJoin::Round;
+
+  g.PathClear();
+  g.PathMoveTo(x1, y1);
+  g.PathLineTo(x2, y2);
+  g.PathLineTo(x3, y3);
+  g.PathStroke(color, 1.5f, options, pBlend);
+}
+} // namespace
+
+#pragma mark - MenuPanel
+
+IPopupMenuControl::MenuPanel::MenuPanel(IPopupMenu& menu, int parentItemIdx)
+: mMenu(&menu)
+, mPrefix(menu.GetPrefix())
+, mParentItemIdx(parentItemIdx)
+{
+  mCellBounds.resize(menu.NItems());
+  mCellHeights.resize(menu.NItems());
+  mCellColumns.resize(menu.NItems());
+}
+
+const IPopupMenu::Item* IPopupMenuControl::MenuPanel::GetItem(int itemIdx) const
+{
+  if (itemIdx < 0 || itemIdx >= NItems())
+    return nullptr;
+
+  return mMenu ? mMenu->GetItem(itemIdx) : mDetachedItems[itemIdx].get();
+}
+
+void IPopupMenuControl::MenuPanel::GetItemText(int itemIdx, WDL_String& str) const
+{
+  const IPopupMenu::Item* pItem = GetItem(itemIdx);
+
+  str.Set(pItem ? pItem->GetText() : "");
+
+  // N.B. the same format as the platform menus. Titles are headings, so they aren't numbered
+  if (pItem && mPrefix > 0 && !pItem->GetIsSeparator() && !pItem->GetIsTitle())
+  {
+    WDL_String prefix;
+    prefix.SetFormatted(32, "%0*d: ", mPrefix, itemIdx + 1);
+    str.Insert(prefix.Get(), 0);
+  }
+}
+
+int IPopupMenuControl::MenuPanel::GetItemIdxAt(float x, float y) const
+{
+  for (int i = mFirstVisibleItem; i < NItems(); i++)
+  {
+    if (mCellBounds[i].Contains(x, y))
+      return i;
+  }
+
+  return -1;
+}
+
+void IPopupMenuControl::MenuPanel::Detach()
+{
+  using Item = IPopupMenu::Item;
+
+  mDetachedItems.clear();
+  mDetachedItems.resize(NItems());
+
+  for (int i = 0; mMenu && i < NItems(); i++)
+  {
+    const Item* pItem = mMenu->GetItem(i);
+
+    if (!pItem || !IsItemVisible(i))
+      continue;
+
+    const int flags = (pItem->GetEnabled() ? 0 : Item::kDisabled) | (pItem->GetIsTitle() ? Item::kTitle : 0)
+                    | (pItem->GetChecked() ? Item::kChecked : 0) | (pItem->GetIsSeparator() ? Item::kSeparator : 0);
+
+    mDetachedItems[i] = std::make_unique<Item>(pItem->GetText(), flags);
+
+    if (pItem->GetSubmenu())
+      mDetachedItems[i]->SetSubmenu(new IPopupMenu()); // so that the arrow is still drawn
+  }
+
+  mMenu = nullptr;
+}
+
+#pragma mark - IPopupMenuControl
 
 IPopupMenuControl::IPopupMenuControl(int paramIdx, IText text, IRECT collapsedBounds, IRECT expandedBounds)
 : IControl(collapsedBounds, paramIdx)
 , mSpecifiedCollapsedBounds(collapsedBounds)
 , mSpecifiedExpandedBounds(expandedBounds)
 {
-  SetActionFunction([&](IControl* pCaller) {
-    
-    int duration = DEFAULT_ANIMATION_DURATION;
-    
-    if(mState == kSubMenuAppearing)
-      duration = DEFAULT_ANIMATION_DURATION * 2;
-    
-#pragma mark animations
-    SetAnimation([&](IControl* pCaller) {
-      auto progress = pCaller->GetAnimationProgress();
-      
-      if(progress > 1.) {
-        pCaller->OnEndAnimation();
-        return;
-      }
-      
-      if(mState == kExpanding)
-      {
-        if(mAppearingMenuPanel != nullptr)
-          mAppearingMenuPanel->mBlend.mWeight = (float) progress * mOpacity;
-      }
-      else if(mState == kSubMenuAppearing)
-      {
-        if(mAppearingMenuPanel != nullptr)
-          mAppearingMenuPanel->mBlend.mWeight = (float) (progress > 0.9) * mOpacity;
-      }
-      else if(mState == kCollapsing)
-      {
-        for (auto i = 0; i < mMenuPanels.GetSize(); i++) {
-          mMenuPanels.Get(i)->mBlend.mWeight = (float) (1.-progress) * mOpacity;
-        }
-      }
-      else if(mState == kIdling) // Idling is a special stage, to force the menu to redraw, before complete collapse
-      {
-        for (auto i = 0; i < mMenuPanels.GetSize(); i++) {
-          mMenuPanels.Get(i)->mBlend.mWeight = 0.f;
-        }
-      }
-    },
-    duration);
-  });
-  
   mText = text;
+  mText.mAlign = EAlign::Near;
+  mText.mVAlign = EVAlign::Middle;
   mHide = true;
 }
 
 IPopupMenuControl::~IPopupMenuControl()
 {
-  mMenuPanels.Empty(true);
 }
 
-void IPopupMenuControl::Draw(IGraphics& g)
+void IPopupMenuControl::CreatePopupMenu(IPopupMenu& menu, const IRECT& anchorArea)
 {
-  assert(mMenu != nullptr);
-  
-  for (auto mr = 0; mr < mMenuPanels.GetSize(); mr++)
+  mMenu = &menu;
+  Expand(anchorArea);
+}
+
+void IPopupMenuControl::Dismiss()
+{
+  // N.B. the panels are only detached by Collapse(), after which the menu is no longer open
+  if (!IsOpen())
+    return;
+
+  for (auto& pPanel : mMenuPanels)
+    pPanel->mMenu->SetChosenItemIdx(-1);
+
+  Collapse(mMenuPanels[0]->mMenu);
+}
+
+#pragma mark - opening and closing
+
+void IPopupMenuControl::Expand(const IRECT& anchorArea)
+{
+  IGraphics* pUI = GetUI();
+
+  // If a menu is still open, or fading out, this one takes its place
+  SetAnimation(nullptr);
+  mMenuPanels.clear();
+
+  if (!IsOpen())
   {
-    MenuPanel* pMenuPanel = mMenuPanels.Get(mr);
-    
-    if(pMenuPanel->mShouldDraw)
+    mPrevFocus = pUI->GetKeyboardFocus(&mPrevFocusNodeIdx);
+    mUsedKeyboard = false;
+  }
+
+  mAnchorArea = anchorArea;
+  mActivePanelIdx = 0;
+  mPendingPanelIdx = mPendingItemIdx = mScrollPanelIdx = -1;
+  mScrollDirection = 0;
+  mTypeAheadStr.Set("");
+
+  AddPanel(*mMenu, -1);
+
+  mState = kExpanding;
+  SetPanelsOpacity(0.f);
+
+  // If a menu is still on screen, its bounds are kept, so that what it covered gets redrawn
+  UpdateBounds(IsHidden());
+  Hide(false);
+  StartTimer(FADE_IN_DURATION);
+
+  pUI->UpdateTooltips(); // disables them while the menu is open
+  UpdateFocus();
+}
+
+void IPopupMenuControl::Collapse(IPopupMenu* pMenu)
+{
+  IGraphics* pUI = GetUI();
+
+  // What is on screen is faded out, but from here on the menu belongs to its owner again, who is free to change it
+  for (auto& pPanel : mMenuPanels)
+    pPanel->Detach();
+
+  mMenu = nullptr;
+  mPendingPanelIdx = mPendingItemIdx = mScrollPanelIdx = -1;
+  mScrollDirection = 0;
+  mState = kCollapsing;
+  StartTimer(FADE_OUT_DURATION);
+
+  if (pUI->GetKeyboardFocus() == this)
+  {
+    const bool prevFocusExists = mPrevFocus && pUI->GetControlIdx(mPrevFocus) >= 0;
+    pUI->SetKeyboardFocus(prevFocusExists ? mPrevFocus : nullptr, prevFocusExists ? mPrevFocusNodeIdx : 0, prevFocusExists && mUsedKeyboard);
+  }
+
+  mPrevFocus = nullptr;
+
+  // N.B. either of these can open another menu, and the function can remove this control, so nothing should follow them.
+  // The control that opened the menu is told first, because that clears the record of it in IGraphics
+  IPopupFunction func = pMenu->GetFunction();
+  pUI->SetControlValueAfterPopupMenu(pMenu);
+
+  if (func)
+    func(pMenu);
+}
+
+void IPopupMenuControl::ActivateItem(int panelIdx, int itemIdx, bool viaKeyboard)
+{
+  MenuPanel& panel = *mMenuPanels[panelIdx];
+  const IPopupMenu::Item* pItem = panel.GetItem(itemIdx);
+
+  if (!IsSelectable(pItem))
+    return;
+
+  if (pItem->GetSubmenu())
+  {
+    StopTimers();
+
+    if (GetOpenSubMenuItemIdx(panelIdx) != itemIdx)
     {
-      DrawPanelShadow(g, pMenuPanel);
-      DrawPanelBackground(g, pMenuPanel); 
-      
-      int nItems = pMenuPanel->mMenu.NItems();
-      int nCells = pMenuPanel->mCellBounds.GetSize();
-      int startCell = 0;
-      int endCell = nCells-1;
-      int cellOffset = 0;
-
-      if(nItems > nCells)
-      {
-        if(pMenuPanel->mScrollItemOffset > 0)
-        {
-          IRECT* pCellRect = pMenuPanel->mCellBounds.Get(0);
-          bool sel = mMouseCellBounds == pCellRect || pCellRect == pMenuPanel->mHighlightedCell;
-
-          DrawCellBackground(g, *pCellRect, nullptr, sel, &pMenuPanel->mBlend);
-          DrawUpArrow(g, *pCellRect, sel, &pMenuPanel->mBlend);
-          
-          startCell++;
-        }
-        
-        if(pMenuPanel->mScrollItemOffset < nItems-nCells)
-        {
-          IRECT* pCellRect = pMenuPanel->mCellBounds.Get(nCells-1);
-          bool sel = mMouseCellBounds == pCellRect || pCellRect == pMenuPanel->mHighlightedCell;
-          
-          DrawCellBackground(g, *pCellRect, nullptr, sel, &pMenuPanel->mBlend);
-          DrawDownArrow(g, *pCellRect, sel, &pMenuPanel->mBlend);
-          
-          endCell--; // last one is going to be an arrow
-        }
-      }
-      
-      for(auto i = startCell; i <= endCell; i++)
-      {
-        IRECT* pCellRect = pMenuPanel->mCellBounds.Get(i);
-        IPopupMenu::Item* pMenuItem = pMenuPanel->mMenu.GetItem(startCell + pMenuPanel->mScrollItemOffset + cellOffset++);
-    
-        if(!pMenuItem)
-          return;
-    
-        if(pMenuItem->GetIsSeparator())
-          DrawSeparator(g, *pCellRect, &pMenuPanel->mBlend);
-        else
-        {
-          bool sel = mMouseCellBounds == pCellRect || pCellRect == pMenuPanel->mHighlightedCell;
-
-          if(pMenuPanel->mClickedCell)
-          {
-            if(mState != kFlickering)
-              DrawCellBackground(g, *pCellRect, pMenuItem, sel, &pMenuPanel->mBlend);
-          }
-          else
-            DrawCellBackground(g, *pCellRect, pMenuItem, sel, &pMenuPanel->mBlend);
-
-          //TODO: Title indent?
-          DrawCellText(g, *pCellRect, pMenuItem, sel, &pMenuPanel->mBlend);
-          
-          if(pMenuItem->GetChecked())
-            DrawTick(g, *pCellRect, pMenuItem, sel, &pMenuPanel->mBlend);
-          
-          if(pMenuItem->GetSubmenu())
-            DrawSubMenuArrow(g, *pCellRect, pMenuItem, sel, &pMenuPanel->mBlend);
-        }
-      }
+      OpenSubMenu(panelIdx, itemIdx, viaKeyboard);
+    }
+    else if (viaKeyboard)
+    {
+      mActivePanelIdx = panelIdx + 1;
+      SetHighlightedItem(mActivePanelIdx, FindSelectableItem(*mMenuPanels[mActivePanelIdx], 0, 1, false));
     }
   }
-  
-  if(mCallOut && mMenuPanels.GetSize())
+  else
   {
-    DrawCalloutArrow(g, mCalloutArrowBounds, &mMenuPanels.Get(0)->mBlend);
-    if (mMenuHasSubmenu && mSubMenuOpened)
-    {
-      DrawSubMenuCalloutArrow(g, mSubMenuCalloutArrowBounds, &mMenuPanels.Get(0)->mBlend);
-    }
+    panel.mHighlightedItem = itemIdx;
+    panel.mMenu->SetChosenItemIdx(itemIdx);
+    Collapse(panel.mMenu);
   }
 }
+
+bool IPopupMenuControl::OpenSubMenu(int panelIdx, int itemIdx, bool highlightFirstItem)
+{
+  const IPopupMenu::Item* pItem = mMenuPanels[panelIdx]->GetItem(itemIdx);
+  IPopupMenu* pSubMenu = IsSelectable(pItem) ? pItem->GetSubmenu() : nullptr;
+
+  if (!pSubMenu || !mMenuPanels[panelIdx]->IsItemVisible(itemIdx))
+    return false;
+
+  ClosePanelsAfter(panelIdx);
+
+  mMenuPanels[panelIdx]->mHighlightedItem = itemIdx;
+  AddPanel(*pSubMenu, itemIdx);
+  UpdateBounds(false);
+
+  if (highlightFirstItem)
+  {
+    mActivePanelIdx = panelIdx + 1;
+    SetHighlightedItem(mActivePanelIdx, FindSelectableItem(*mMenuPanels[mActivePanelIdx], 0, 1, false));
+  }
+  else
+  {
+    SetDirty(false);
+    UpdateFocus();
+  }
+
+  return true;
+}
+
+void IPopupMenuControl::AddPanel(IPopupMenu& menu, int parentItemIdx)
+{
+  const bool isMain = mMenuPanels.empty();
+  const bool fixedBounds = isMain && mSpecifiedExpandedBounds.W() > 0.f;
+  const float maxHeight = fixedBounds ? mSpecifiedExpandedBounds.H() : GetAvailableBounds().H();
+
+  auto pPanel = std::make_unique<MenuPanel>(menu, parentItemIdx);
+  float width, height;
+  MeasurePanel(*pPanel, width, height);
+
+  pPanel->mScrollable = height > maxHeight + 0.5f;
+
+  const int maxColumnItems = menu.NItemsPerColumn() > 0 ? menu.NItemsPerColumn() : mMaxColumnItems;
+
+  if (!fixedBounds && (maxColumnItems > 0 || (mWrapIntoColumns && pPanel->mScrollable)))
+  {
+    // Start a new column whenever one is full, or there is no more room below
+    const float maxColumnHeight = maxHeight - (2.f * PAD);
+    float columnHeight = 0.f;
+    float tallestColumnHeight = 0.f;
+    int column = 0;
+    int nColumnItems = 0;
+
+    for (int i = 0; i < pPanel->NItems(); i++)
+    {
+      const float cellHeight = pPanel->mCellHeights[i];
+
+      if (nColumnItems > 0 && ((maxColumnItems > 0 && nColumnItems >= maxColumnItems) || columnHeight + cellHeight > maxColumnHeight))
+      {
+        column++;
+        columnHeight = 0.f;
+        nColumnItems = 0;
+      }
+
+      pPanel->mCellColumns[i] = column;
+      columnHeight += cellHeight;
+      nColumnItems++;
+      tallestColumnHeight = std::max(tallestColumnHeight, columnHeight);
+    }
+
+    const int nColumns = column + 1;
+    const float columnsWidth = (nColumns * (width - (2.f * PAD))) + ((nColumns - 1) * COLUMN_GAP) + (2.f * PAD);
+
+    if (columnsWidth <= GetAvailableBounds().W())
+    {
+      pPanel->mNColumns = nColumns;
+      pPanel->mScrollable = false;
+      width = columnsWidth;
+      height = tallestColumnHeight + (2.f * PAD);
+    }
+    else
+    {
+      // The columns don't fit, so it has to be a single column that scrolls
+      std::fill(pPanel->mCellColumns.begin(), pPanel->mCellColumns.end(), 0);
+    }
+  }
+
+  if (pPanel->mScrollable && !fixedBounds)
+  {
+    // Make the panel the height of the items that fit, so that there isn't part of an item's worth of space left over
+    height = 2.f * (PAD + SCROLL_ARROW_HEIGHT);
+
+    for (int i = 0; i < pPanel->NItems() && height + pPanel->mCellHeights[i] <= maxHeight; i++)
+      height += pPanel->mCellHeights[i];
+  }
+
+  if (fixedBounds)
+    pPanel->mTargetRECT = mSpecifiedExpandedBounds;
+  else if (isMain)
+    pPanel->mTargetRECT = PlaceMainPanel(*pPanel, width, height);
+  else
+    pPanel->mTargetRECT = PlaceSubPanel(*pPanel, *mMenuPanels.back(), width, height);
+
+  pPanel->mRECT = pPanel->mTargetRECT.GetPadded(mDropShadowSize);
+  pPanel->mBlend.mWeight = isMain ? 0.f : mMenuPanels.back()->mBlend.mWeight;
+  LayoutPanel(*pPanel);
+  mMenuPanels.push_back(std::move(pPanel));
+}
+
+void IPopupMenuControl::ClosePanelsAfter(int panelIdx)
+{
+  if (panelIdx >= LastPanelIdx())
+    return;
+
+  mMenuPanels.resize(panelIdx + 1);
+  mActivePanelIdx = std::min(mActivePanelIdx, panelIdx);
+  SetDirty(false);
+  UpdateFocus();
+}
+
+#pragma mark - highlighting
+
+void IPopupMenuControl::SetHighlightedItem(int panelIdx, int itemIdx)
+{
+  MenuPanel& panel = *mMenuPanels[panelIdx];
+  panel.mHighlightedItem = itemIdx;
+
+  if (itemIdx >= 0 && panel.mScrollable && !panel.IsItemVisible(itemIdx))
+  {
+    if (itemIdx < panel.mFirstVisibleItem)
+    {
+      panel.mFirstVisibleItem = itemIdx;
+      LayoutPanel(panel);
+    }
+    else
+    {
+      while (!panel.IsItemVisible(itemIdx) && panel.mFirstVisibleItem < panel.mMaxFirstVisibleItem)
+      {
+        panel.mFirstVisibleItem++;
+        LayoutPanel(panel);
+      }
+    }
+  }
+
+  SetDirty(false);
+  UpdateFocus();
+}
+
+int IPopupMenuControl::FindSelectableItem(const MenuPanel& panel, int startIdx, int direction, bool wrap) const
+{
+  const int nItems = panel.NItems();
+
+  for (int n = 0, i = startIdx; n < nItems; n++, i += direction)
+  {
+    if (i < 0 || i >= nItems)
+    {
+      if (!wrap)
+        break;
+
+      i = (i + nItems) % nItems;
+    }
+
+    if (IsSelectable(panel.GetItem(i)))
+      return i;
+  }
+
+  return -1;
+}
+
+int IPopupMenuControl::FindItemInAdjacentColumn(const MenuPanel& panel, int itemIdx, int direction) const
+{
+  if (panel.mNColumns < 2 || !panel.IsItemVisible(itemIdx))
+    return -1;
+
+  const int column = panel.mCellColumns[itemIdx] + direction;
+  const float y = panel.mCellBounds[itemIdx].MH();
+  int closestItemIdx = -1;
+  float closestDistance = 0.f;
+
+  for (int i = 0; i < panel.NItems(); i++)
+  {
+    if (panel.mCellColumns[i] != column || !panel.IsItemVisible(i) || !IsSelectable(panel.GetItem(i)))
+      continue;
+
+    const float distance = std::fabs(panel.mCellBounds[i].MH() - y);
+
+    if (closestItemIdx < 0 || distance < closestDistance)
+    {
+      closestItemIdx = i;
+      closestDistance = distance;
+    }
+  }
+
+  return closestItemIdx;
+}
+
+void IPopupMenuControl::TypeAhead(const char* utf8)
+{
+  const TimePoint now = std::chrono::steady_clock::now();
+
+  if (now - mTypeAheadTime > std::chrono::milliseconds(TYPE_AHEAD_TIMEOUT))
+    mTypeAheadStr.Set("");
+
+  mTypeAheadTime = now;
+  mTypeAheadStr.Append(utf8);
+
+  const MenuPanel& panel = *mMenuPanels[mActivePanelIdx];
+  const int nItems = panel.NItems();
+
+  auto find = [&](int startIdx) {
+    for (int n = 0; n < nItems; n++)
+    {
+      const int i = (startIdx + n) % nItems;
+      const IPopupMenu::Item* pItem = panel.GetItem(i);
+
+      if (IsSelectable(pItem) && StartsWithNoCase(pItem->GetText(), mTypeAheadStr.Get()))
+        return i;
+    }
+
+    return -1;
+  };
+
+  // The first key goes to the next match, more keys narrow it down from where the highlight is
+  const bool firstKey = !strcmp(mTypeAheadStr.Get(), utf8);
+  int itemIdx = find(std::max(0, panel.mHighlightedItem + (firstKey ? 1 : 0)));
+
+  if (itemIdx < 0 && !firstKey)
+  {
+    // Nothing matches what has been typed, so start again with this key
+    mTypeAheadStr.Set(utf8);
+    itemIdx = find(panel.mHighlightedItem + 1);
+  }
+
+  if (itemIdx >= 0)
+  {
+    ClosePanelsAfter(mActivePanelIdx);
+    SetHighlightedItem(mActivePanelIdx, itemIdx);
+  }
+}
+
+int IPopupMenuControl::GetOpenSubMenuItemIdx(int panelIdx) const
+{
+  return panelIdx < LastPanelIdx() ? mMenuPanels[panelIdx + 1]->mParentItemIdx : -1;
+}
+
+int IPopupMenuControl::GetPanelIdxAt(float x, float y) const
+{
+  for (int p = LastPanelIdx(); p >= 0; p--)
+  {
+    if (mMenuPanels[p]->mTargetRECT.Contains(x, y))
+      return p;
+  }
+
+  return -1;
+}
+
+#pragma mark - mouse
 
 void IPopupMenuControl::OnMouseDown(float x, float y, const IMouseMod& mod)
 {
-  if(GetState() == kExpanded)
-  {
-    mMouseCellBounds = mActiveMenuPanel->HitTestCells(x, y);
-    CollapseEverything();
-  }
-  else
-    IControl::OnMouseDown(x, y, mod);
-}
+  if (!IsOpen())
+    return;
 
-void IPopupMenuControl::OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod& mod)
-{
-  if(mActiveMenuPanel)
+  const int panelIdx = GetPanelIdxAt(x, y);
+
+  if (panelIdx < 0)
   {
-    mMouseCellBounds = mActiveMenuPanel->HitTestCells(x, y);
-    SetDirty(false);
+    Dismiss();
+    return;
   }
+
+  // N.B. on a touchscreen there is no mouse over, so the scroll arrows and sub-menus need to work with a tap
+  MenuPanel& panel = *mMenuPanels[panelIdx];
+
+  const int itemIdx = panel.GetItemIdxAt(x, y);
+
+  if (panel.mScrollable && panel.mScrollUpBounds.Contains(x, y))
+  {
+    ScrollPanel(panelIdx, -1);
+  }
+  else if (panel.mScrollable && panel.mScrollDownBounds.Contains(x, y))
+  {
+    ScrollPanel(panelIdx, 1);
+  }
+  else if (IsSelectable(panel.GetItem(itemIdx)))
+  {
+    ActivateItem(panelIdx, itemIdx, false);
+    return; // N.B. the control may have been removed by the menu's function
+  }
+
+  // IGraphics moves the keyboard focus to the first item of a control that is clicked, so put it back on the highlight
+  UpdateFocus();
 }
 
 void IPopupMenuControl::OnMouseOver(float x, float y, const IMouseMod& mod)
 {
-  mMouseCellBounds = mActiveMenuPanel->HitTestCells(x, y);
-  
-  // if the mouse event was outside of the active MenuPanel - could be on another menu or completely outside
-  if(mMouseCellBounds == nullptr)
+  if (!IsOpen())
+    return;
+
+  const int panelIdx = GetPanelIdxAt(x, y);
+
+  if (panelIdx < 0)
   {
-    MenuPanel* pMousedMenuPanel = nullptr;
-    
-    const int nPanels = mMenuPanels.GetSize();
-    
-    for (auto p = nPanels-1; p >= 0; p--)
+    OnMouseOutsidePanels();
+    return;
+  }
+
+  MenuPanel& panel = *mMenuPanels[panelIdx];
+
+  if (panel.mScrollable)
+  {
+    const int direction = panel.mScrollUpBounds.Contains(x, y) ? -1 : (panel.mScrollDownBounds.Contains(x, y) ? 1 : 0);
+
+    if (direction)
     {
-      MenuPanel* pMenuPanel = mMenuPanels.Get(p);
-      
-      if(pMenuPanel->mShouldDraw && pMenuPanel->mRECT.Contains(x, y))
-      {
-        pMousedMenuPanel = pMenuPanel;
-        break;
-      }
-    }
-    
-    if(pMousedMenuPanel != nullptr)
-    {
-      mActiveMenuPanel = pMousedMenuPanel;
-      mMouseCellBounds = mActiveMenuPanel->HitTestCells(x, y);
+      StartAutoScroll(panelIdx, direction);
+      return;
     }
   }
-  
-  CalculateMenuPanels(x, y);
-  
-  if(mActiveMenuPanel->mScroller)
+
+  if (mScrollDirection)
+    StopTimers();
+
+  // In every other panel the highlight is on the item whose sub-menu is open
+  for (int p = 0; p <= LastPanelIdx(); p++)
   {
-    if(mMouseCellBounds == mActiveMenuPanel->mCellBounds.Get(0))
-    {
-      mActiveMenuPanel->ScrollUp();
-    }
-    else if (mMouseCellBounds == mActiveMenuPanel->mCellBounds.Get((mActiveMenuPanel->mCellBounds.GetSize()-1)))
-    {
-      mActiveMenuPanel->ScrollDown();
-    }
+    if (p != panelIdx)
+      mMenuPanels[p]->mHighlightedItem = GetOpenSubMenuItemIdx(p);
   }
-  
+
+  const int itemIdx = panel.GetItemIdxAt(x, y);
+  const IPopupMenu::Item* pItem = panel.GetItem(itemIdx);
+  const int openSubMenuItemIdx = GetOpenSubMenuItemIdx(panelIdx);
+
+  mActivePanelIdx = panelIdx;
+
+  if (IsSelectable(pItem))
+  {
+    panel.mHighlightedItem = itemIdx;
+
+    // The sub-menus only follow the mouse once it rests on an item, so that it can cross other items on its way to a sub-menu
+    if (itemIdx != openSubMenuItemIdx && (openSubMenuItemIdx >= 0 || pItem->GetSubmenu()))
+      StartHoverTimer(panelIdx, itemIdx);
+    else if (mState == kSubMenuAppearing)
+      StopTimers();
+  }
+  else
+  {
+    panel.mHighlightedItem = openSubMenuItemIdx;
+
+    if (mState == kSubMenuAppearing)
+      StopTimers();
+  }
+
   SetDirty(false);
+  UpdateFocus();
 }
 
 void IPopupMenuControl::OnMouseOut()
 {
-  mMouseCellBounds = nullptr;
+  if (IsOpen())
+    OnMouseOutsidePanels();
+}
+
+void IPopupMenuControl::OnMouseOutsidePanels()
+{
+  if (mState == kSubMenuAppearing || mScrollDirection)
+    StopTimers();
+
+  for (int p = 0; p <= LastPanelIdx(); p++)
+    mMenuPanels[p]->mHighlightedItem = GetOpenSubMenuItemIdx(p);
+
+  mActivePanelIdx = LastPanelIdx();
+  SetDirty(false);
+  UpdateFocus();
 }
 
 void IPopupMenuControl::OnMouseWheel(float x, float y, const IMouseMod& mod, float d)
 {
-  //FIXME:
-//  if(mActiveMenuPanel)
-//  {
-//    if(mActiveMenuPanel->mScroller)
-//    {
-//      if(d > 0.)
-//        mActiveMenuPanel->ScrollUp();
-//      else
-//        mActiveMenuPanel->ScrollDown();
-//    }
-//
-//    SetDirty(false);
-//  }
+  const int panelIdx = IsOpen() ? GetPanelIdxAt(x, y) : -1;
+
+  if (panelIdx < 0 || !mMenuPanels[panelIdx]->mScrollable || d == 0.f)
+    return;
+
+  const int nItems = Clip(static_cast<int>(std::round(std::fabs(d))), 1, 3);
+  ScrollPanel(panelIdx, d > 0.f ? -nItems : nItems);
+  OnMouseOver(x, y, mod); // a different item is under the mouse now
 }
 
-void IPopupMenuControl::DrawCalloutArrow(IGraphics& g, const IRECT& bounds, IBlend* pBlend)
+void IPopupMenuControl::ScrollPanel(int panelIdx, int nItems)
 {
-  float trisize = bounds.H();
-  float halftri = trisize * 0.5f;
-  float ax, ay, bx, by, cx, cy;
-  
-  switch (mCalloutArrowDir) {
-    case kNorth:
-      ax = bounds.MW() - halftri;
-      ay = bounds.MH() - halftri;
-      bx = ax + trisize;
-      by = ay;
-      cx = bounds.MW();
-      cy = ay + trisize;
-      break;
-    case kEast:
-      ax = bounds.MW() + halftri;
-      ay = bounds.MH() + halftri;
-      bx = ax;
-      by = ay - trisize;
-      cx = ax - trisize;
-      cy = bounds.MH();
-      break;
-    case kSouth:
-      ax = bounds.MW() - halftri;
-      ay = bounds.MH() + halftri;
-      bx = ax + trisize;
-      by = ay;
-      cx = bounds.MW();
-      cy = ay - trisize;
-      break;
-    case kWest:
-      ax = bounds.MW() - halftri;
-      ay = bounds.MH() + halftri;
-      bx = ax;
-      by = ay - trisize;
-      cx = ax + trisize;
-      cy = bounds.MH();
-      break;
-    default:
-      break;
-  }
-  g.FillTriangle(mPanelBackgroundColor, ax, ay, bx, by, cx, cy, pBlend);
-}
+  MenuPanel& panel = *mMenuPanels[panelIdx];
+  const int firstVisibleItem = Clip(panel.mFirstVisibleItem + nItems, 0, panel.mMaxFirstVisibleItem);
 
-void IPopupMenuControl::DrawSubMenuCalloutArrow(IGraphics& g, const IRECT& bounds, IBlend* pBlend)
-{
-  float trisize = bounds.H();
-  float halftri = trisize * 0.5f;
-  float ax, ay, bx, by, cx, cy;
-  
-  if (mSubmenuOnRight)
-  {
-    ax = bounds.MW() + halftri;
-    ay = bounds.MH() + halftri;
-    bx = ax;
-    by = ay - trisize;
-    cx = ax - trisize;
-    cy = bounds.MH();
-  }
-  else
-  {
-    ax = bounds.MW() - halftri;
-    ay = bounds.MH() + halftri;
-    bx = ax;
-    by = ay - trisize;
-    cx = ax + trisize;
-    cy = bounds.MH();
-  }
-  g.FillTriangle(mPanelBackgroundColor, ax, ay, bx, by, cx, cy, pBlend);
-}
+  if (firstVisibleItem == panel.mFirstVisibleItem)
+    return;
 
-void IPopupMenuControl::DrawPanelBackground(IGraphics& g, MenuPanel* panel)
-{
-  // mTargetRECT = inner area
-  g.FillRoundRect(mPanelBackgroundColor, panel->mTargetRECT, mRoundness, &panel->mBlend);
-}
-
-void IPopupMenuControl::DrawPanelShadow(IGraphics& g, MenuPanel* panel)
-{
-  IRECT inner = panel->mRECT.GetPadded(-mDropShadowSize);
-  g.DrawFastDropShadow(inner, panel->mRECT, 2.0, mRoundness, 10.f, &panel->mBlend);
-}
-
-void IPopupMenuControl::DrawCellBackground(IGraphics& g, const IRECT& bounds, const IPopupMenu::Item* pItem, bool sel, IBlend* pBlend)
-{
-  if(sel)
-    g.FillRect(mCellBackGroundColor, bounds.GetHPadded(PAD), pBlend);
-}
-
-void IPopupMenuControl::DrawCellText(IGraphics& g, const IRECT& bounds, const IPopupMenu::Item* pItem, bool sel, IBlend* pBlend)
-{
-  IRECT tickRect = IRECT(bounds.L, bounds.T, bounds.L + TICK_SIZE, bounds.B).GetCentredInside(TICK_SIZE);
-  IRECT textRect = IRECT(tickRect.R + TEXT_HPAD, bounds.T, bounds.R - TEXT_HPAD, bounds.B);
-  
-  if(sel)
-    mText.mFGColor = mItemMouseoverColor;
-  else
-  {
-    if(pItem->GetEnabled())
-      mText.mFGColor = mItemColor;
-    else
-      mText.mFGColor = mDisabledItemColor;
-  }
-  
-  mText.mAlign = EAlign::Near;
-  g.DrawText(mText, pItem->GetText(), textRect, pBlend);
-}
-
-void IPopupMenuControl::DrawTick(IGraphics& g, const IRECT& bounds, const IPopupMenu::Item* pItem, bool sel, IBlend* pBlend)
-{
-  IRECT tickRect = IRECT(bounds.L, bounds.T, bounds.L + TICK_SIZE, bounds.B).GetCentredInside(TICK_SIZE);
-  g.FillRoundRect(sel ? mItemMouseoverColor : mItemColor, tickRect.GetCentredInside(TICK_SIZE/2.f), 2, pBlend);
-}
-
-void IPopupMenuControl::DrawSubMenuArrow(IGraphics& g, const IRECT& bounds, const IPopupMenu::Item* pItem, bool sel, IBlend* pBlend)
-{
-  float trisize, halftri, ax, ay, bx, by, cx, cy;
-  
-  if (mSubmenuOnRight)
-  {
-    IRECT tri = IRECT(bounds.R + (PAD * 0.5f) - bounds.H(), bounds.T, bounds.R + (PAD * 0.5f), bounds.B);
-    trisize = (tri.R - tri.L) * 0.5f;
-    halftri = trisize * 0.5f;
-    ax = tri.R - trisize;
-    ay = tri.MH() + halftri;
-    bx = ax;
-    by = ay - trisize;
-    cx = tri.R;
-    cy = tri.MH();
-  }
-  else
-  {
-    IRECT tri = IRECT(bounds.L - (PAD * 0.5f), bounds.T, bounds.L - (PAD * 0.5f) + bounds.H(), bounds.B);
-    trisize = (tri.R - tri.L) * 0.5f;
-    halftri = trisize * 0.5f;
-    ax = tri.L + trisize;
-    ay = tri.MH() + halftri;
-    bx = ax;
-    by = ay - trisize;
-    cx = tri.L;
-    cy = tri.MH();
-  }
-  g.FillTriangle(sel ? mItemMouseoverColor : mItemColor, ax, ay, bx, by, cx, cy, pBlend);
-}
-
-void IPopupMenuControl::DrawUpArrow(IGraphics& g, const IRECT& bounds, bool sel, IBlend* pBlend)
-{
-  IRECT tri = IRECT(bounds.MW() - (bounds.H() * 0.5f), bounds.T, bounds.MW() + (bounds.H() * 0.5f), bounds.B);
-  float trisize = (tri.R - tri.L) * 0.6f;
-  float halftri = trisize * 0.5f;
-  float ax = tri.MW() - halftri;
-  float ay = tri.MH() + halftri;
-  float bx = ax + trisize;
-  float by = ay;
-  float cx = tri.MW();
-  float cy = ay - trisize;
-  g.FillTriangle(sel ? mItemMouseoverColor : mItemColor, ax, ay, bx, by, cx, cy, pBlend);
-}
-
-void IPopupMenuControl::DrawDownArrow(IGraphics& g, const IRECT& bounds, bool sel, IBlend* pBlend)
-{
-  IRECT tri = IRECT(bounds.MW() - (bounds.H() * 0.5f), bounds.T, bounds.MW() + (bounds.H() * 0.5f), bounds.B);
-  float trisize = (tri.R - tri.L) * 0.6f;
-  float halftri = trisize * 0.5f;
-  float ax = tri.MW() - halftri;
-  float ay = tri.MH() - halftri;
-  float bx = ax + trisize;
-  float by = ay;
-  float cx = tri.MW();
-  float cy = ay + trisize;
-  g.FillTriangle(sel ? mItemMouseoverColor : mItemColor, ax, ay, bx, by, cx, cy, pBlend);
-}
-
-void IPopupMenuControl::DrawSeparator(IGraphics& g, const IRECT& bounds, IBlend* pBlend)
-{
-  if(pBlend->mWeight > 0.9)
-    g.FillRect(mSeparatorColor, bounds, &BLEND_25);
-}
-
-void IPopupMenuControl::CreatePopupMenu(IPopupMenu& menu, const IRECT& bounds)
-{
-  mMenu = &menu;
-  
-  for (int i = 0; i< mMenu->NItems(); i++)
-  {
-    if (mMenu->GetItem(i)->GetSubmenu())
-    {
-      mMenuHasSubmenu = true;
-      break;
-    }
-    else mMenuHasSubmenu = false;
-  }
-  
-  if(mMaxBounds.W() == 0)
-    mMaxBounds = GetUI()->GetBounds();
-    
-  if(GetState() == kCollapsed)
-    Expand(bounds);
-}
-
-IRECT IPopupMenuControl::GetLargestCellRectForMenu(IPopupMenu& menu, float x, float y) const
-{
-  IRECT span;
-  
-  for (auto i = 0; i < menu.NItems(); ++i)
-  {
-    IPopupMenu::Item* pItem = menu.GetItem(i);
-    IRECT textBounds;
-    
-    const IGraphics* pGraphics = GetUI();
-    
-    pGraphics->MeasureText(mText, pItem->GetText(), textBounds);
-    span = span.Union(textBounds);
-  }
-  
-  span.HPad(TEXT_HPAD); // add some padding because we don't want to be flush to the edges
-  span.Pad(TICK_SIZE, 0, ARROW_SIZE, 0);
-  
-  return IRECT(x, y, x + span.W(), y + span.H());
-}
-
-void IPopupMenuControl::GetPanelDimensions(IPopupMenu&menu, float& width, float& height) const
-{
-  IRECT maxCell = GetLargestCellRectForMenu(menu, 0, 0);
-  
-  int numItems = menu.NItems();
-  int numSeparators = 0;
-  float panelHeight = 0.f;
-  
-  for (auto i = 0; i < numItems; ++i)
-  {
-    IPopupMenu::Item* pItem = menu.GetItem(i);
-    if (pItem->GetIsSeparator())
-    {
-      numSeparators += 1;
-    }
-  }
-  float numCells = float(numItems - numSeparators);
-  panelHeight = (numCells * maxCell.H()) + (numSeparators * mSeparatorSize) + ((numItems - 1) * mCellGap);
-  
-  width = maxCell.W();
-  height = panelHeight;
-}
-
-void IPopupMenuControl::CalculateMenuPanels(float x, float y)
-{
-  float calloutSpace =0.f;
-  
-  if(mCallOut)
-  {
-    calloutSpace = CALLOUT_SPACE;
-  }
-  
-  for(auto i = 0; i < mActiveMenuPanel->mCellBounds.GetSize(); i++)
-  {
-    IRECT* pCellRect = mActiveMenuPanel->mCellBounds.Get(i);
-    IPopupMenu::Item* pMenuItem = mActiveMenuPanel->mMenu.GetItem(i);
-    IPopupMenu* pSubMenu = pMenuItem->GetSubmenu();
-    
-    if(pCellRect == mMouseCellBounds)
-    {
-      if(pSubMenu != nullptr)
-      {
-        MenuPanel* pMenuPanelForThisMenu = nullptr;
-        
-        for (auto mr = 0; mr < mMenuPanels.GetSize(); mr++)
-        {
-          MenuPanel* pMenuPanel = mMenuPanels.Get(mr);
-          
-          if(&pMenuPanel->mMenu == pSubMenu)
-          {
-            pMenuPanelForThisMenu = pMenuPanel;
-            pMenuPanel->mShouldDraw = true;
-          }
-          else
-            pMenuPanel->mShouldDraw = false;
-        }
-      
-        if(pMenuItem->GetEnabled())
-          mActiveMenuPanel->mHighlightedCell = pCellRect;
-        else
-          mActiveMenuPanel->mHighlightedCell = nullptr;
-      
-        // There is no MenuPanel for this menu, make a new one
-        if(pMenuPanelForThisMenu == nullptr) {
-          
-          float panelWidth = 0.f;
-          float panelHeight = 0.f;
-          
-          GetPanelDimensions(*pSubMenu, panelWidth, panelHeight);
-          
-          float minT = mMaxBounds.T + mDropShadowSize;
-          float maxB = mMaxBounds.B - panelHeight - (mDropShadowSize * 2.f);
-          float maxR = mMaxBounds.R - panelWidth - (mDropShadowSize * 2.f);
-          float minL = mMaxBounds.L + mDropShadowSize;
-          
-          float x = 0.f;
-          float y = 0.f;
-          
-          if (mCalloutArrowDir == kSouth)
-          {
-            y = pCellRect->T - PAD;
-            if (y > maxB) y = maxB;
-            if ( y <= minT) y = minT;
-          }
-          
-          if (mCalloutArrowDir == kNorth)
-          {
-            y = (pCellRect->T - (PAD / 2.f) - panelHeight) + (mCellGap * 2.f) + mDropShadowSize;
-            if ( y <= minT) y = minT;
-            if (y > maxB) y = maxB;
-          }
-          
-          if (mSubmenuOnRight) x = pCellRect->R + PAD + calloutSpace;
-          else x = pCellRect->L - PAD - calloutSpace - panelWidth - mDropShadowSize;
-          if ( x <= minL ) x = minL;
-          if ( x > maxR ) x = maxR;
-          
-          pMenuPanelForThisMenu = mMenuPanels.Add(new MenuPanel(*this, *pSubMenu, x, y, mMenuPanels.Find(mActiveMenuPanel)));
-        }
-        
-        for (auto mr = 0; mr < mMenuPanels.GetSize(); mr++)
-        {
-          MenuPanel* pMenuPanel = mMenuPanels.Get(mr);
-          
-          if(pMenuPanel->mShouldDraw)
-          {
-            IRECT drawRECT = pMenuPanel->mRECT;
-            IRECT targetRECT = pMenuPanel->mTargetRECT;
-            
-            MenuPanel* pParentMenuPanel = mMenuPanels.Get(pMenuPanel->mParentIdx);
-            
-            while (pParentMenuPanel != nullptr)
-            {
-              pParentMenuPanel->mShouldDraw = true;
-              drawRECT = drawRECT.Union(pParentMenuPanel->mTargetRECT);
-              targetRECT = targetRECT.Union(pParentMenuPanel->mRECT);
-              pParentMenuPanel = mMenuPanels.Get(pParentMenuPanel->mParentIdx);
-              mSubMenuOpened = true;
-              
-              if (mSubmenuOnRight) mSubMenuCalloutArrowBounds = IRECT(pCellRect->R + PAD , pCellRect->MH() - (calloutSpace / 2.f) , pCellRect->R + PAD + calloutSpace, pCellRect->MH() + (calloutSpace / 2.f));
-              else mSubMenuCalloutArrowBounds = IRECT(pCellRect->L - PAD - calloutSpace, pCellRect->MH() - (calloutSpace / 2.f), pCellRect->L - PAD, pCellRect->MH() + (calloutSpace / 2.f));
-            }
-            
-            SetTargetRECT(mTargetRECT.Union(targetRECT));
-            SetRECT(mRECT.Union(drawRECT));
-            
-            if(mAppearingMenuPanel != pMenuPanel)
-            {
-              mState = kSubMenuAppearing;
-              mAppearingMenuPanel = pMenuPanelForThisMenu;
-            }
-            
-            SetDirty(true);
-            break; // STOP LOOP!
-            
-          }
-        }
-      }
-      else // (pSubMenu == nullptr)
-      {
-        for (auto mr = 0; mr < mMenuPanels.GetSize(); mr++)
-        {
-          MenuPanel* pMenuPanel = mMenuPanels.Get(mr);
-          
-          if(pMenuPanel->mParentIdx == mMenuPanels.Find(mActiveMenuPanel))
-          {
-            mActiveMenuPanel->mHighlightedCell = nullptr;
-            pMenuPanel->mShouldDraw = false;
-            mSubMenuOpened = false;
-          }
-        }
-      }
-    }
-  }
-  
+  // A sub-menu would be left behind by the item that it belongs to
+  ClosePanelsAfter(panelIdx);
+  panel.mFirstVisibleItem = firstVisibleItem;
+  LayoutPanel(panel);
   SetDirty(false);
 }
 
-void IPopupMenuControl::Expand(const IRECT& anchorArea)
+#pragma mark - keyboard
+
+bool IPopupMenuControl::OnKeyDown(float x, float y, const IKeyPress& key)
 {
-  Hide(false);
-  mState = kExpanding;
-  GetUI()->UpdateTooltips(); //will disable
-  
-  mMenuPanels.Empty(true);
-  
-  mAnchorArea = anchorArea;
-  
-  float panelWidth = 0.f;
-  float panelHeight = 0.f;
-  
-  GetPanelDimensions(*mMenu, panelWidth, panelHeight);
-  
-  float minT = mMaxBounds.T + mDropShadowSize;
-  float maxB = mMaxBounds.B - panelHeight - (mDropShadowSize * 2.f);
-  float maxR = mMaxBounds.R - panelWidth - (mDropShadowSize * 2.f);
-  float minL = mMaxBounds.L + mDropShadowSize;
-  
-  float x = 0.f;
-  float y = 0.f;
-  
-  float calloutSpace =0.f;
-  if(mCallOut)
-  {
-    calloutSpace = CALLOUT_SPACE;
-  }
-  
-  if ( anchorArea.MH() <= mMaxBounds.MH())
-  {
-    y = anchorArea.MH() - (calloutSpace + mText.mSize);
-  }
-  else y = (anchorArea.MH() - panelHeight) + (calloutSpace + mText.mSize);
-  
-  if ( anchorArea.MW() <= mMaxBounds.MW() )
-  {
-    x = anchorArea.R + calloutSpace;
-    mCalloutArrowBounds = IRECT( anchorArea.R, anchorArea.MH() - (calloutSpace / 2.f), x, anchorArea.MH() + (calloutSpace / 2.f) );
-    mCalloutArrowDir = kEast;
-  }
-  else
-  {
-    x = anchorArea.L - calloutSpace - panelWidth - mDropShadowSize;
-    mCalloutArrowBounds = IRECT( anchorArea.L - calloutSpace, anchorArea.MH() - (calloutSpace / 2.f), anchorArea.L, anchorArea.MH() + (calloutSpace / 2.f) );
-    mCalloutArrowDir = kWest;
-  }
-  
-  if( y <= minT || y > maxB || x <= minL || x > maxR ) // if we're going off the top, right, left, or bottom
-  {
-    if ( (y <= minT || x <= minL || x > maxR) && anchorArea.MH() <= mMaxBounds.MH() )
-    {
-      x = anchorArea.MW() - (panelWidth / 2.f);
-      y = anchorArea.B + calloutSpace;
-      mCalloutArrowBounds = IRECT(anchorArea.MW() - (calloutSpace/2.f), anchorArea.B, anchorArea.MW() + (calloutSpace/2.f), anchorArea.B + calloutSpace);
-      mCalloutArrowDir = kSouth;
-      
-      if ( y > maxB )
-      {
-        if ( anchorArea.MW() <= mMaxBounds.MW() )
-        {
-          x = anchorArea.R + calloutSpace;
-          mCalloutArrowBounds = IRECT( anchorArea.R, anchorArea.MH() - (calloutSpace / 2.f), x, anchorArea.MH() + (calloutSpace / 2.f) );
-          mCalloutArrowDir = kEast;
-        }
-        else
-        {
-          x = anchorArea.L - calloutSpace - panelWidth - mDropShadowSize;
-          mCalloutArrowBounds = IRECT( anchorArea.L - calloutSpace, anchorArea.MH() - (calloutSpace / 2.f), anchorArea.L, anchorArea.MH() + (calloutSpace / 2.f) );
-          mCalloutArrowDir = kWest;
-        }
-        y = maxB;
-      }
-    }
-    
-    if ( (y > maxB || x <= minL || x > maxR) && anchorArea.MH() > mMaxBounds.MH() )
-    {
-      x = anchorArea.MW() - (panelWidth / 2.f);
-      y = anchorArea.T - calloutSpace - panelHeight - mDropShadowSize;
-      mCalloutArrowBounds = IRECT(anchorArea.MW() - (calloutSpace/2.f), anchorArea.T - calloutSpace, anchorArea.MW() + (calloutSpace/2.f), anchorArea.T);
-      mCalloutArrowDir = kNorth;
-      
-      if ( y <= minT )
-      {
-        if ( anchorArea.MW() <= mMaxBounds.MW() )
-        {
-          x = anchorArea.R + calloutSpace;
-          mCalloutArrowBounds = IRECT( anchorArea.R, anchorArea.MH() - (calloutSpace / 2.f), x, anchorArea.MH() + (calloutSpace / 2.f) );
-          mCalloutArrowDir = kEast;
-        }
-        else
-        {
-          x = anchorArea.L - calloutSpace - panelWidth - mDropShadowSize;
-          mCalloutArrowBounds = IRECT( anchorArea.L - calloutSpace, anchorArea.MH() - (calloutSpace / 2.f), anchorArea.L, anchorArea.MH() + (calloutSpace / 2.f) );
-          mCalloutArrowDir = kWest;
-        }
-        y = minT;
-      }
-    }
-    
-    if ( x <= minL ) x = minL;
-    if ( x > maxR ) x = maxR;
-    if ( y <= minT ) y = minT;
-    if ( y > maxB ) y = maxB;
-  }
-  
-  if (mForcedSouth)
-  {
-    if (anchorArea.B + calloutSpace <= maxB)
-    {
-      x = anchorArea.MW() - (panelWidth / 2.f);
-      y = anchorArea.B + calloutSpace;
-      mCalloutArrowBounds = IRECT(anchorArea.MW() - (calloutSpace/2.f), anchorArea.B, anchorArea.MW() + (calloutSpace/2.f), anchorArea.B + calloutSpace);
-      mCalloutArrowDir = kSouth;
-    }
-    if ( x <= minL ) x = minL;
-    if ( x > maxR ) x = maxR;
-  }
-  
-  if (mMenuHasSubmenu)
-  {
-    float shiftfactor;
-    if ( anchorArea.MW() <= mMaxBounds.MW() )
-    {
-      mSubmenuOnRight = true;
-      shiftfactor = -1.f;
-    }
-    else
-    {
-      mSubmenuOnRight = false;
-      shiftfactor = 1.f;
-    }
-    x = (anchorArea.MW() - (panelWidth / 2.f)) + (mMenuShift * shiftfactor);
-    if ( x <= minL ) x = minL;
-    if ( x > maxR ) x = maxR;
-    
-    if (anchorArea.T - mMaxBounds.T <= mMaxBounds.B - anchorArea.B)
-    {
-      y = anchorArea.B + calloutSpace;
-      if ( y > maxB ) y = maxB;
-      if ( y <= minT ) y = minT;
-      mCalloutArrowBounds = IRECT(anchorArea.MW() - (calloutSpace/2.f), anchorArea.B, anchorArea.MW() + (calloutSpace/2.f), anchorArea.B + calloutSpace);
-      mCalloutArrowDir = kSouth;
-    }
-    else
-    {
-      y = anchorArea.T - calloutSpace - panelHeight - mDropShadowSize;
-      if ( y <= minT ) y = minT;
-      if ( y > maxB ) y = maxB;
-      mCalloutArrowBounds = IRECT(anchorArea.MW() - (calloutSpace/2.f), anchorArea.T - calloutSpace, anchorArea.MW() + (calloutSpace/2.f), anchorArea.T);
-      mCalloutArrowDir = kNorth;
-    }
-  }
-  
-  mActiveMenuPanel = mAppearingMenuPanel = mMenuPanels.Add(new MenuPanel(*this, *mMenu, x, y, -1));
+  if (!IsOpen())
+    return false;
 
-  SetTargetRECT(mActiveMenuPanel->mTargetRECT);
-  SetRECT(mActiveMenuPanel->mRECT);
+  // Shortcuts (Cmd on macOS, Ctrl elsewhere, and Alt) go through, so that those of the host still work while the menu is open
+  if (key.C || key.A)
+    return false;
 
-  SetDirty(true); // triggers animation
+  if (mState == kSubMenuAppearing || mScrollDirection)
+    StopTimers();
+
+  mUsedKeyboard = true;
+  mActivePanelIdx = Clip(mActivePanelIdx, 0, LastPanelIdx());
+
+  const int panelIdx = mActivePanelIdx;
+  const MenuPanel& panel = *mMenuPanels[panelIdx];
+  const int highlightedItem = panel.mHighlightedItem;
+
+  // Moving within a panel closes its sub-menu
+  auto moveTo = [&](int itemIdx) {
+    if (itemIdx >= 0)
+    {
+      ClosePanelsAfter(panelIdx);
+      SetHighlightedItem(panelIdx, itemIdx);
+    }
+  };
+
+  switch (key.VK)
+  {
+    case kVK_DOWN:
+      moveTo(FindSelectableItem(panel, highlightedItem + 1, 1));
+      break;
+    case kVK_UP:
+      moveTo(FindSelectableItem(panel, highlightedItem < 0 ? panel.NItems() - 1 : highlightedItem - 1, -1));
+      break;
+    case kVK_HOME:
+    case kVK_PRIOR:
+      moveTo(FindSelectableItem(panel, 0, 1, false));
+      break;
+    case kVK_END:
+    case kVK_NEXT:
+      moveTo(FindSelectableItem(panel, panel.NItems() - 1, -1, false));
+      break;
+    case kVK_RIGHT:
+    {
+      const IPopupMenu::Item* pItem = panel.GetItem(highlightedItem);
+
+      if (pItem && pItem->GetSubmenu())
+        ActivateItem(panelIdx, highlightedItem, true);
+      else
+        moveTo(FindItemInAdjacentColumn(panel, highlightedItem, 1));
+      break;
+    }
+    case kVK_LEFT:
+    {
+      const int itemIdx = FindItemInAdjacentColumn(panel, highlightedItem, -1);
+
+      if (itemIdx >= 0)
+        moveTo(itemIdx);
+      else if (panelIdx > 0)
+        ClosePanelsAfter(panelIdx - 1);
+      break;
+    }
+    case kVK_RETURN:
+    case kVK_SPACE:
+      if (highlightedItem >= 0)
+        ActivateItem(panelIdx, highlightedItem, true);
+      break;
+    case kVK_ESCAPE:
+      if (panelIdx > 0)
+        ClosePanelsAfter(panelIdx - 1);
+      else
+        Dismiss();
+      break;
+    case kVK_TAB:
+      Dismiss();
+      break;
+    default:
+    {
+      // Control characters and delete are left out. N.B. matching ignores case for ASCII only
+      const unsigned char c = static_cast<unsigned char>(key.utf8[0]);
+
+      if (c > 32 && c != 127)
+        TypeAhead(key.utf8);
+      break;
+    }
+  }
+
+  // The menu is modal, so no key should get through to anything else
+  return true;
 }
 
-void IPopupMenuControl::CollapseEverything()
+#pragma mark - timers
+
+void IPopupMenuControl::StartTimer(int durationMs)
 {
-  IPopupMenu* pClickedMenu = &mActiveMenuPanel->mMenu;
-  
-  pClickedMenu->SetChosenItemIdx(-1);
+  SetAnimation([](IControl* pCaller) { static_cast<IPopupMenuControl*>(pCaller)->OnTimer(); }, durationMs);
+}
 
-  for (auto i = 0; i < mActiveMenuPanel->mCellBounds.GetSize(); i++)
-  {
-    IRECT* pR = mActiveMenuPanel->mCellBounds.Get(i);
-    
-    if (mMouseCellBounds == pR)
-    {
-      int itemChosen = mActiveMenuPanel->mScrollItemOffset + i;
-      IPopupMenu::Item* pItem = pClickedMenu->GetItem(itemChosen);
+void IPopupMenuControl::StopTimers()
+{
+  SetAnimation(nullptr);
+  mPendingPanelIdx = mPendingItemIdx = mScrollPanelIdx = -1;
+  mScrollDirection = 0;
+  mState = kExpanded;
+  SetPanelsOpacity(1.f);
+  SetDirty(false);
+}
 
-      if (pItem->GetIsChoosable())
-      {
-        pClickedMenu->SetChosenItemIdx(itemChosen);
-        mActiveMenuPanel->mClickedCell = pR;
-      }
-    }
-  }
-  
-  if (pClickedMenu->GetFunction())
-    pClickedMenu->ExecFunction();
-  
-  GetUI()->SetControlValueAfterPopupMenu(pClickedMenu);
-  
-  mSubMenuOpened = false;
-  mActiveMenuPanel = nullptr;
+void IPopupMenuControl::StartHoverTimer(int panelIdx, int itemIdx)
+{
+  if (mState == kSubMenuAppearing && mPendingPanelIdx == panelIdx && mPendingItemIdx == itemIdx)
+    return;
 
-  mState = kFlickering;
-  Hide(true);
-  SetDirty(true); // triggers animation
+  StopTimers();
+  mPendingPanelIdx = panelIdx;
+  mPendingItemIdx = itemIdx;
+  mState = kSubMenuAppearing;
+  StartTimer(HOVER_DURATION);
+}
+
+void IPopupMenuControl::StartAutoScroll(int panelIdx, int direction)
+{
+  if (mScrollDirection == direction && mScrollPanelIdx == panelIdx)
+    return;
+
+  StopTimers();
+  mScrollPanelIdx = panelIdx;
+  mScrollDirection = direction;
+  StartTimer(SCROLL_INTERVAL);
+}
+
+void IPopupMenuControl::OnTimer()
+{
+  const double progress = GetAnimationProgress();
+
+  if (progress > 1.)
+    OnEndAnimation();
+  else if (mState == kExpanding)
+    SetPanelsOpacity(static_cast<float>(progress));
+  else if (mState == kCollapsing)
+    SetPanelsOpacity(1.f - static_cast<float>(progress));
 }
 
 void IPopupMenuControl::OnEndAnimation()
 {
-//  DBGMSG("state %i\n", mState);
-  
-  if(mState == kExpanding)
-  {
-    for (auto i = 0; i < mMenuPanels.GetSize(); i++) {
-      mMenuPanels.Get(i)->mBlend.mWeight = mOpacity;
-    }
+  const EPopupState state = mState;
 
-    mState = kExpanded;
-  }
-  else if (mState == kFlickering)
-  {
-    mState = kCollapsing;
-    SetDirty(true); // triggers animation again
-    return; // don't cancel animation
-  }
-  else if (mState == kSubMenuAppearing)
-  {
-    for (auto i = 0; i < mMenuPanels.GetSize(); i++) {
-      mMenuPanels.Get(i)->mBlend.mWeight = mOpacity;
-    }
-    
-    mState = kExpanded;
-  }
-  else if(mState == kCollapsing)
-  {
-    mTargetRECT = mSpecifiedCollapsedBounds;
-    
-    for (auto i = 0; i < mMenuPanels.GetSize(); i++) {
-      mMenuPanels.Get(i)->mBlend.mWeight = 0.;
-    }
-      
-    mState = kIdling;
-    mMouseCellBounds = nullptr;
-    mAnchorArea = IRECT();
-    
-    SetDirty(true); // triggers animation again
-    return; // don't cancel animation
-  }
-  else if(mState == kIdling)
-  {
-    GetUI()->UpdateTooltips(); // will enable the tooltips
-    
-    mMenuPanels.Empty(true);
-    mRECT = mSpecifiedCollapsedBounds;
-    mState = kCollapsed;
-  }
-  
-  IControl::OnEndAnimation();
-}
+  IControl::OnEndAnimation(); // frees the animation function
 
-IPopupMenuControl::MenuPanel::MenuPanel(IPopupMenuControl& control, IPopupMenu& menu, float x, float y, int parentIdx)
-: mMenu(menu)
-, mParentIdx(parentIdx)
-{
-  mSingleCellBounds = control.GetLargestCellRectForMenu(menu, x, y);
-  
-  float left = x + control.PAD;
-  float top = y + control.PAD;
-  
-  // cell height can change depending on if cell is a separator or not
-  auto GetIncrements = [&](IPopupMenu::Item* pMenuItem, float& incX, float& incY)
+  switch (state)
   {
-    incX = CellWidth();
-
-    if (pMenuItem->GetIsSeparator())
-      incY = control.mSeparatorSize;
-    else
-      incY = CellHeight();
-  };
-  
-  for (auto i = 0; i < menu.NItems(); ++i)
-  {
-    IPopupMenu::Item* pMenuItem = menu.GetItem(i);
-    float right, bottom;
-    float toAddX, toAddY; // the increments, different depending on item type
-    bool newColumn = false;
-    
-    GetIncrements(pMenuItem, toAddX, toAddY);
-    
-    if(control.mMaxColumnItems > 0 && i > 1)
-      newColumn = !(i % control.mMaxColumnItems);
-    
-    if((top + toAddY + control.PAD) > control.mMaxBounds.B || newColumn) // it's gonna go off the bottom
-    {
-      if(control.mScrollIfTooBig)
+    case kExpanding:
+      mState = kExpanded;
+      SetPanelsOpacity(1.f);
+      break;
+    case kSubMenuAppearing:
+      mState = kExpanded;
+      ApplyPendingHover();
+      break;
+    case kExpanded:
+      if (mScrollDirection && mScrollPanelIdx <= LastPanelIdx())
       {
-        const float maxTop = control.mMaxBounds.T + control.PAD + control.mDropShadowSize;
-        const float maxBottom = control.mMaxBounds.B - control.PAD;// - control.mDropShadowSize;
-        const float maxH = (maxBottom - maxTop);
-        mScrollMaxRows = static_cast<int>(maxH  / (CellHeight() + control.mCellGap)); // maximum cell rows (full height, not with separators)
-        
-        // clear everything added so far
-        mCellBounds.Empty(true);
-        GetIncrements(menu.GetItem(0), toAddX, toAddY);
-        
-        if(menu.NItems() < mScrollMaxRows)
-        {
-          top = (y + control.PAD + CellHeight()) - (menu.NItems() * CellHeight());
-          
-          for (auto r = 0; r < menu.NItems(); r++)
-          {
-            GetIncrements(menu.GetItem(r), toAddX, toAddY);
-            bottom = top + toAddY;
-            right = left + toAddX;
-            mCellBounds.Add(new IRECT(left, top, right, bottom));
-            top = bottom + control.mCellGap;
-            bottom = top + toAddY;
-          }
-        }
+        const MenuPanel& panel = *mMenuPanels[mScrollPanelIdx];
+        ScrollPanel(mScrollPanelIdx, mScrollDirection);
+
+        if (panel.mFirstVisibleItem > 0 && panel.mFirstVisibleItem < panel.mMaxFirstVisibleItem)
+          StartTimer(SCROLL_INTERVAL);
         else
-        {
-          mScroller = true;
-          top = maxTop;
-          
-          for (auto r = 0; r < mScrollMaxRows; r++)
-          {
-            GetIncrements(menu.GetItem(r), toAddX, toAddY);
-            bottom = top + toAddY;
-            right = left + toAddX;
-            mCellBounds.Add(new IRECT(left, top, right, bottom));
-            top = bottom + control.mCellGap;
-            bottom = top + toAddY;
-          }
-        }
-        break;
+          mScrollDirection = 0;
       }
-      else // new column
-      {
-        left += mSingleCellBounds.W() + control.mCellGap;
-        top = mSingleCellBounds.T + control.PAD;
-      }
-    }
-    
-    right = left + toAddX;
-    bottom = top + toAddY;
-    
-    mCellBounds.Add(new IRECT(left, top, right, bottom));
-    top = bottom + control.mCellGap;
+      break;
+    case kCollapsing:
+      // N.B. the bounds are left as they are, so that what the menu covered gets redrawn
+      mMenuPanels.clear();
+      mState = kCollapsed;
+      SetTargetRECT(mSpecifiedCollapsedBounds);
+      Hide(true);
+      GetUI()->UpdateTooltips(); // enables them again
+      break;
+    default:
+      break;
   }
-  
-  IRECT span;
-  
-  if(mCellBounds.GetSize())
+}
+
+void IPopupMenuControl::ApplyPendingHover()
+{
+  const int panelIdx = mPendingPanelIdx;
+  const int itemIdx = mPendingItemIdx;
+
+  mPendingPanelIdx = mPendingItemIdx = -1;
+
+  if (panelIdx < 0 || panelIdx > LastPanelIdx())
+    return;
+
+  if (!OpenSubMenu(panelIdx, itemIdx, false))
+    ClosePanelsAfter(panelIdx);
+}
+
+void IPopupMenuControl::SetPanelsOpacity(float opacity)
+{
+  for (auto& pPanel : mMenuPanels)
+    pPanel->mBlend.mWeight = Clip(opacity, 0.f, 1.f) * mOpacity;
+}
+
+#pragma mark - layout
+
+IRECT IPopupMenuControl::GetAvailableBounds() const
+{
+  const IRECT bounds = mMaxBounds.W() > 0.f ? mMaxBounds : GetUI()->GetBounds();
+  return bounds.GetPadded(-MARGIN);
+}
+
+void IPopupMenuControl::MeasurePanel(MenuPanel& panel, float& width, float& height) const
+{
+  const IGraphics* pUI = GetUI();
+  IRECT textBounds;
+
+  pUI->MeasureText(mText, "Ay", textBounds);
+  const float cellHeight = std::ceil(std::max(textBounds.H(), mText.mSize)) + (2.f * CELL_VPAD);
+  float textWidth = 0.f;
+  WDL_String str;
+
+  height = 2.f * PAD;
+
+  for (int i = 0; i < panel.NItems(); i++)
   {
-    span = *mCellBounds.Get(0);
-    
-    for(auto i = 1; i < mCellBounds.GetSize(); i++)
+    const IPopupMenu::Item* pItem = panel.GetItem(i);
+
+    if (!pItem)
+      continue;
+
+    if (!pItem->GetIsSeparator())
     {
-      span = span.Union(*mCellBounds.Get(i));
+      panel.GetItemText(i, str);
+      pUI->MeasureText(mText, str.Get(), textBounds);
+      textWidth = std::max(textWidth, textBounds.W());
+    }
+
+    panel.mCellHeights[i] = pItem->GetIsSeparator() ? mSeparatorSize : cellHeight;
+    height += panel.mCellHeights[i];
+  }
+
+  width = std::max(std::ceil(textWidth) + TICK_SIZE + ARROW_SIZE + (2.f * PAD), MIN_PANEL_WIDTH);
+}
+
+IRECT IPopupMenuControl::PlaceMainPanel(MenuPanel& panel, float width, float height)
+{
+  const IRECT available = GetAvailableBounds();
+  const IRECT& anchor = mAnchorArea;
+  const bool isPoint = anchor.W() <= 0.f && anchor.H() <= 0.f;
+  const bool callout = mCallOut && !isPoint;
+  const float gap = callout ? CALLOUT_SPACE : (isPoint ? 0.f : 2.f);
+  const bool leftHalf = anchor.MW() <= available.MW();
+
+  width = std::min(width, available.W());
+  height = std::min(height, available.H());
+
+  // A drop down menu is at least as wide as what it drops down from
+  if (!isPoint && !callout && mForcedSouth)
+    width = Clip(anchor.W(), width, available.W());
+
+  auto fits = [&](EArrowDir dir) {
+    switch (dir)
+    {
+      case kSouth: return anchor.B + gap + height <= available.B;
+      case kNorth: return anchor.T - gap - height >= available.T;
+      case kEast:  return anchor.R + gap + width <= available.R;
+      default:     return anchor.L - gap - width >= available.L;
+    }
+  };
+
+  const EArrowDir nearSide = leftHalf ? kEast : kWest;
+  const EArrowDir farSide = leftHalf ? kWest : kEast;
+  const EArrowDir below[4] = { kSouth, kNorth, nearSide, farSide };
+  const EArrowDir beside[4] = { nearSide, farSide, kSouth, kNorth };
+  const EArrowDir* order = (mForcedSouth || isPoint) ? below : beside;
+
+  bool clear = false; // does the menu leave the anchor area uncovered
+  mCalloutArrowDir = order[0];
+
+  for (int i = 0; i < 4 && !clear; i++)
+  {
+    if (fits(order[i]))
+    {
+      mCalloutArrowDir = order[i];
+      clear = true;
     }
   }
-  
-  if (control.mSpecifiedExpandedBounds.W())
+
+  const float c = CALLOUT_SPACE * 0.5f;
+  float x, y;
+
+  switch (mCalloutArrowDir)
   {
-    mTargetRECT = control.mSpecifiedExpandedBounds.GetPadded(control.PAD); // pad the unioned cell rects)
-    mRECT = control.mSpecifiedExpandedBounds.GetPadded(control.mDropShadowSize + control.PAD);
+    case kSouth:
+    case kNorth:
+      x = callout ? anchor.MW() - (width * 0.5f) : anchor.L;
+      y = mCalloutArrowDir == kSouth ? anchor.B + gap : anchor.T - gap - height;
+
+      // Make room for sub-menus on the side that they are going to appear
+      if (mMenu->HasSubMenus())
+        x += leftHalf ? -mMenuShift : mMenuShift;
+
+      panel.mCalloutArrowBounds = mCalloutArrowDir == kSouth ? IRECT(anchor.MW() - c, anchor.B, anchor.MW() + c, anchor.B + gap)
+                                                             : IRECT(anchor.MW() - c, anchor.T - gap, anchor.MW() + c, anchor.T);
+      break;
+    default:
+      x = mCalloutArrowDir == kEast ? anchor.R + gap : anchor.L - gap - width;
+      y = callout ? anchor.MH() - (height * 0.5f) : anchor.T;
+
+      panel.mCalloutArrowBounds = mCalloutArrowDir == kEast ? IRECT(anchor.R, anchor.MH() - c, anchor.R + gap, anchor.MH() + c)
+                                                            : IRECT(anchor.L - gap, anchor.MH() - c, anchor.L, anchor.MH() + c);
+      break;
   }
+
+  if (!callout || !clear)
+    panel.mCalloutArrowBounds = IRECT();
+
+  x = Clip(x, available.L, available.R - width);
+  y = Clip(y, available.T, available.B - height);
+
+  return IRECT(x, y, x + width, y + height);
+}
+
+IRECT IPopupMenuControl::PlaceSubPanel(MenuPanel& panel, const MenuPanel& parentPanel, float width, float height) const
+{
+  const IRECT available = GetAvailableBounds();
+  const IRECT& parentBounds = parentPanel.mTargetRECT;
+  const IRECT& cellBounds = parentPanel.mCellBounds[panel.mParentItemIdx];
+  const float gap = mCallOut ? CALLOUT_SPACE : -SUBMENU_OVERLAP;
+
+  width = std::min(width, available.W());
+  height = std::min(height, available.H());
+
+  const bool fitsOnRight = parentBounds.R + gap + width <= available.R;
+  const bool fitsOnLeft = parentBounds.L - gap - width >= available.L;
+
+  // Sub-menus keep going in the same direction, until they run out of room
+  panel.mOnRight = parentPanel.mOnRight ? (fitsOnRight || !fitsOnLeft) : !(fitsOnLeft || !fitsOnRight);
+
+  float x = panel.mOnRight ? parentBounds.R + gap : parentBounds.L - gap - width;
+  float y = cellBounds.T - PAD; // lines the first item up with the item that the sub-menu belongs to
+
+  if (mCallOut)
+  {
+    const float c = CALLOUT_SPACE * 0.5f;
+    panel.mCalloutArrowBounds = panel.mOnRight ? IRECT(parentBounds.R, cellBounds.MH() - c, parentBounds.R + gap, cellBounds.MH() + c)
+                                               : IRECT(parentBounds.L - gap, cellBounds.MH() - c, parentBounds.L, cellBounds.MH() + c);
+  }
+
+  x = Clip(x, available.L, available.R - width);
+  y = Clip(y, available.T, available.B - height);
+
+  return IRECT(x, y, x + width, y + height);
+}
+
+void IPopupMenuControl::LayoutPanel(MenuPanel& panel) const
+{
+  const int nItems = panel.NItems();
+  IRECT cells = panel.mTargetRECT.GetPadded(-PAD);
+
+  panel.mScrollUpBounds = panel.mScrollDownBounds = IRECT();
+  panel.mMaxFirstVisibleItem = 0;
+
+  if (panel.mScrollable)
+  {
+    // N.B. the space for the arrows is always there, so that the cells stay where they are when scrolling starts
+    panel.mScrollUpBounds = cells.ReduceFromTop(SCROLL_ARROW_HEIGHT);
+    panel.mScrollDownBounds = cells.ReduceFromBottom(SCROLL_ARROW_HEIGHT);
+
+    float height = 0.f;
+    int i = nItems;
+
+    while (i > 0 && height + panel.mCellHeights[i - 1] <= cells.H() + 0.5f)
+      height += panel.mCellHeights[--i];
+
+    panel.mMaxFirstVisibleItem = std::min(i, nItems - 1);
+  }
+
+  panel.mFirstVisibleItem = Clip(panel.mFirstVisibleItem, 0, panel.mMaxFirstVisibleItem);
+
+  const float columnWidth = (cells.W() - ((panel.mNColumns - 1) * COLUMN_GAP)) / panel.mNColumns;
+  float y = cells.T;
+  int column = 0;
+
+  for (int i = 0; i < nItems; i++)
+  {
+    const float height = panel.mCellHeights[i];
+
+    if (panel.mCellColumns[i] != column)
+    {
+      column = panel.mCellColumns[i];
+      y = cells.T;
+    }
+
+    if (i < panel.mFirstVisibleItem || y + height > cells.B + 0.5f)
+    {
+      panel.mCellBounds[i] = IRECT();
+    }
+    else
+    {
+      const float x = cells.L + (column * (columnWidth + COLUMN_GAP));
+      panel.mCellBounds[i] = IRECT(x, y, x + columnWidth, y + height);
+      y += height;
+    }
+  }
+}
+
+void IPopupMenuControl::UpdateBounds(bool reset)
+{
+  IRECT bounds = reset ? IRECT() : mRECT;
+
+  for (auto& pPanel : mMenuPanels)
+    bounds = bounds.Union(pPanel->mRECT).Union(pPanel->mCalloutArrowBounds);
+
+  bounds = bounds.Intersect(GetUI()->GetBounds());
+
+  SetTargetAndDrawRECTs(bounds);
+}
+
+#pragma mark - drawing
+
+void IPopupMenuControl::Draw(IGraphics& g)
+{
+  for (auto& pPanel : mMenuPanels)
+    DrawPanel(g, *pPanel);
+}
+
+void IPopupMenuControl::DrawPanel(IGraphics& g, MenuPanel& panel)
+{
+  IBlend* pBlend = &panel.mBlend;
+
+  DrawPanelShadow(g, &panel);
+  DrawPanelBackground(g, &panel);
+
+  if (panel.mCalloutArrowBounds.W() > 0.f)
+  {
+    if (panel.mParentItemIdx < 0)
+    {
+      DrawCalloutArrow(g, panel.mCalloutArrowBounds, pBlend);
+    }
+    else
+    {
+      mSubmenuOnRight = panel.mOnRight;
+      DrawSubMenuCalloutArrow(g, panel.mCalloutArrowBounds, pBlend);
+    }
+  }
+
+  if (panel.mScrollable)
+  {
+    const bool isScrolling = mScrollDirection && &panel == mMenuPanels[std::min(mScrollPanelIdx, LastPanelIdx())].get();
+
+    if (panel.mFirstVisibleItem > 0)
+      DrawUpArrow(g, panel.mScrollUpBounds, isScrolling && mScrollDirection < 0, pBlend);
+
+    if (panel.mFirstVisibleItem < panel.mMaxFirstVisibleItem)
+      DrawDownArrow(g, panel.mScrollDownBounds, isScrolling && mScrollDirection > 0, pBlend);
+  }
+
+  if (panel.mNColumns > 1)
+  {
+    const IRECT cells = panel.mTargetRECT.GetPadded(-PAD);
+    const float columnWidth = (cells.W() - ((panel.mNColumns - 1) * COLUMN_GAP)) / panel.mNColumns;
+
+    for (int c = 1; c < panel.mNColumns; c++)
+    {
+      const float x = cells.L + (c * (columnWidth + COLUMN_GAP)) - (COLUMN_GAP * 0.5f);
+      g.FillRect(mSeparatorColor, IRECT(x - 0.5f, cells.T + PAD, x + 0.5f, cells.B - PAD), pBlend);
+    }
+  }
+
+  for (int i = panel.mFirstVisibleItem; i < panel.NItems(); i++)
+  {
+    const IPopupMenu::Item* pItem = panel.GetItem(i);
+    const IRECT& bounds = panel.mCellBounds[i];
+
+    if (!pItem || !panel.IsItemVisible(i))
+      continue;
+
+    if (pItem->GetIsSeparator())
+    {
+      DrawSeparator(g, bounds, pBlend);
+      continue;
+    }
+
+    const bool sel = i == panel.mHighlightedItem;
+
+    panel.GetItemText(i, mCellStr);
+    DrawCellBackground(g, bounds, pItem, sel, pBlend);
+    DrawCellText(g, bounds, pItem, sel, pBlend);
+
+    if (pItem->GetChecked())
+      DrawTick(g, bounds, pItem, sel, pBlend);
+
+    if (pItem->GetSubmenu())
+      DrawSubMenuArrow(g, bounds, pItem, sel, pBlend);
+  }
+}
+
+void IPopupMenuControl::DrawCalloutArrow(IGraphics& g, const IRECT& bounds, IBlend* pBlend)
+{
+  // The arrow points from the menu to the area that it was opened for
+  switch (mCalloutArrowDir)
+  {
+    case kNorth: g.FillTriangle(mPanelBackgroundColor, bounds.L, bounds.T, bounds.R, bounds.T, bounds.MW(), bounds.B, pBlend); break;
+    case kSouth: g.FillTriangle(mPanelBackgroundColor, bounds.L, bounds.B, bounds.R, bounds.B, bounds.MW(), bounds.T, pBlend); break;
+    case kEast:  g.FillTriangle(mPanelBackgroundColor, bounds.R, bounds.T, bounds.R, bounds.B, bounds.L, bounds.MH(), pBlend); break;
+    case kWest:  g.FillTriangle(mPanelBackgroundColor, bounds.L, bounds.T, bounds.L, bounds.B, bounds.R, bounds.MH(), pBlend); break;
+  }
+}
+
+void IPopupMenuControl::DrawSubMenuCalloutArrow(IGraphics& g, const IRECT& bounds, IBlend* pBlend)
+{
+  // The arrow points from the sub-menu to the item that it belongs to
+  if (mSubmenuOnRight)
+    g.FillTriangle(mPanelBackgroundColor, bounds.R, bounds.T, bounds.R, bounds.B, bounds.L, bounds.MH(), pBlend);
   else
+    g.FillTriangle(mPanelBackgroundColor, bounds.L, bounds.T, bounds.L, bounds.B, bounds.R, bounds.MH(), pBlend);
+}
+
+void IPopupMenuControl::DrawPanelBackground(IGraphics& g, MenuPanel* panel)
+{
+  g.FillRoundRect(mPanelBackgroundColor, panel->mTargetRECT, mRoundness, &panel->mBlend);
+  g.DrawRoundRect(mPanelBorderColor, panel->mTargetRECT, mRoundness, &panel->mBlend);
+}
+
+void IPopupMenuControl::DrawPanelShadow(IGraphics& g, MenuPanel* panel)
+{
+  g.DrawFastDropShadow(panel->mTargetRECT, panel->mRECT, 2.f, mRoundness, mDropShadowSize, &panel->mBlend);
+}
+
+void IPopupMenuControl::DrawCellBackground(IGraphics& g, const IRECT& bounds, const IPopupMenu::Item* pItem, bool sel, IBlend* pBlend)
+{
+  if (sel)
+    g.FillRoundRect(mCellBackGroundColor, bounds, mCellRoundness, pBlend);
+}
+
+void IPopupMenuControl::DrawCellText(IGraphics& g, const IRECT& bounds, const IPopupMenu::Item* pItem, bool sel, IBlend* pBlend)
+{
+  IText text = mText;
+  IRECT textBounds = GetCellTextBounds(bounds);
+
+  if (pItem->GetIsTitle())
   {
-    mTargetRECT = span.GetPadded(control.PAD); // pad the unioned cell rects)
-    mRECT = span.GetPadded(control.mDropShadowSize + control.PAD);
+    // A title is a heading for the items that follow it
+    text.mSize *= TITLE_TEXT_SCALE;
+    text.mFGColor = mDisabledItemColor;
+    textBounds = bounds.GetHPadded(-TEXT_HPAD);
+  }
+  else if (sel)
+    text.mFGColor = mItemMouseoverColor;
+  else
+    text.mFGColor = pItem->GetEnabled() ? mItemColor : mDisabledItemColor;
+
+  g.DrawText(text, mCellStr.Get(), textBounds, pBlend);
+}
+
+void IPopupMenuControl::DrawTick(IGraphics& g, const IRECT& bounds, const IPopupMenu::Item* pItem, bool sel, IBlend* pBlend)
+{
+  const IColor& color = sel ? mItemMouseoverColor : (pItem->GetEnabled() ? mItemColor : mDisabledItemColor);
+  const IRECT tickBounds = GetCellTickBounds(bounds);
+  const float x = tickBounds.MW();
+  const float y = tickBounds.MH();
+
+  StrokeLines(g, color, x - 4.f, y + 0.5f, x - 1.5f, y + 3.f, x + 4.f, y - 3.5f, pBlend);
+}
+
+void IPopupMenuControl::DrawSubMenuArrow(IGraphics& g, const IRECT& bounds, const IPopupMenu::Item* pItem, bool sel, IBlend* pBlend)
+{
+  const IColor& color = sel ? mItemMouseoverColor : (pItem->GetEnabled() ? mItemColor : mDisabledItemColor);
+  const IRECT arrowBounds = GetCellArrowBounds(bounds);
+  const float x = arrowBounds.MW();
+  const float y = arrowBounds.MH();
+
+  StrokeLines(g, color, x - 2.f, y - 4.f, x + 2.f, y, x - 2.f, y + 4.f, pBlend);
+}
+
+void IPopupMenuControl::DrawUpArrow(IGraphics& g, const IRECT& bounds, bool sel, IBlend* pBlend)
+{
+  const float x = bounds.MW();
+  const float y = bounds.MH();
+
+  StrokeLines(g, sel ? mCellBackGroundColor : mItemColor, x - 4.f, y + 2.f, x, y - 2.f, x + 4.f, y + 2.f, pBlend);
+}
+
+void IPopupMenuControl::DrawDownArrow(IGraphics& g, const IRECT& bounds, bool sel, IBlend* pBlend)
+{
+  const float x = bounds.MW();
+  const float y = bounds.MH();
+
+  StrokeLines(g, sel ? mCellBackGroundColor : mItemColor, x - 4.f, y - 2.f, x, y + 2.f, x + 4.f, y - 2.f, pBlend);
+}
+
+void IPopupMenuControl::DrawSeparator(IGraphics& g, const IRECT& bounds, IBlend* pBlend)
+{
+  g.FillRect(mSeparatorColor, IRECT(bounds.L + TEXT_HPAD, bounds.MH() - 0.5f, bounds.R - TEXT_HPAD, bounds.MH() + 0.5f), pBlend);
+}
+
+#pragma mark - accessibility
+
+void IPopupMenuControl::UpdateFocus()
+{
+  if (!IsOpen())
+    return;
+
+  const int panelIdx = Clip(mActivePanelIdx, 0, LastPanelIdx());
+
+  // N.B. the highlight shows where the focus is, so there is no need for a focus ring
+  GetUI()->SetKeyboardFocus(this, GetNodeIdx(panelIdx, mMenuPanels[panelIdx]->mHighlightedItem), false);
+}
+
+int IPopupMenuControl::GetNodeIdx(int panelIdx, int itemIdx) const
+{
+  // Each panel has a node, which is followed by a node for each of its items that is exposed. See GetAccessibleNodes()
+  int nodeIdx = 0;
+
+  for (int p = 0; p <= panelIdx && p <= LastPanelIdx(); p++)
+  {
+    const MenuPanel& panel = *mMenuPanels[p];
+    const int panelNodeIdx = nodeIdx++;
+
+    if (p < panelIdx)
+    {
+      for (int i = 0; i < panel.NItems(); i++)
+        nodeIdx += IsExposed(panel.GetItem(i));
+
+      continue;
+    }
+
+    if (itemIdx < 0 || !IsExposed(panel.GetItem(itemIdx)))
+      return panelNodeIdx;
+
+    for (int i = 0; i < itemIdx; i++)
+      nodeIdx += IsExposed(panel.GetItem(i));
+
+    return nodeIdx;
+  }
+
+  return 0;
+}
+
+bool IPopupMenuControl::GetItemForNodeIdx(int nodeIdx, int& panelIdx, int& itemIdx) const
+{
+  int n = 0;
+
+  for (int p = 0; p <= LastPanelIdx(); p++)
+  {
+    const MenuPanel& panel = *mMenuPanels[p];
+
+    if (n++ == nodeIdx)
+    {
+      panelIdx = p;
+      itemIdx = -1;
+      return true;
+    }
+
+    for (int i = 0; i < panel.NItems(); i++)
+    {
+      if (IsExposed(panel.GetItem(i)) && n++ == nodeIdx)
+      {
+        panelIdx = p;
+        itemIdx = i;
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+void IPopupMenuControl::GetAccessibleNodes(IAccessibleNodeList& nodes)
+{
+  // N.B. the order of the nodes has to match GetNodeIdx()
+  mDescribedMenus.clear();
+
+  if (!IsOpen())
+    return;
+
+  int parentNodeIdx = 0; // the node of the item that the panel is the sub-menu of
+
+  for (int p = 0; p <= LastPanelIdx(); p++)
+  {
+    const MenuPanel& panel = *mMenuPanels[p];
+    const int panelNodeIdx = static_cast<int>(nodes.size());
+    const int openSubMenuItemIdx = GetOpenSubMenuItemIdx(p);
+    const IPopupMenu::Item* pParentItem = p > 0 ? mMenuPanels[p - 1]->GetItem(panel.mParentItemIdx) : nullptr;
+    const char* title = pParentItem ? pParentItem->GetText() : panel.mMenu->GetRootTitle();
+
+    mDescribedMenus.push_back(panel.mMenu);
+
+    nodes.emplace_back();
+    IAccessibleNode& panelNode = nodes.back();
+    panelNode.role = EAccessibleRole::Menu;
+    panelNode.label.Set(CStringHasContents(title) ? title : "Menu");
+    panelNode.bounds = panel.mTargetRECT;
+    panelNode.parent = parentNodeIdx;
+
+    for (int i = 0; i < panel.NItems(); i++)
+    {
+      const IPopupMenu::Item* pItem = panel.GetItem(i);
+
+      if (!IsExposed(pItem))
+        continue;
+
+      if (i == openSubMenuItemIdx)
+        parentNodeIdx = static_cast<int>(nodes.size());
+
+      nodes.emplace_back();
+      IAccessibleNode& node = nodes.back();
+      node.role = pItem->GetIsTitle() ? EAccessibleRole::Label : EAccessibleRole::MenuItem;
+      panel.GetItemText(i, node.label);
+      node.bounds = panel.IsItemVisible(i) ? panel.mCellBounds[i] : panel.mTargetRECT;
+      node.parent = panelNodeIdx;
+      node.disabled = !pItem->GetEnabled();
+      node.focusable = IsSelectable(pItem);
+
+      if (pItem->GetChecked())
+        node.toggled = 1;
+
+      if (pItem->GetSubmenu())
+        node.expanded = i == openSubMenuItemIdx ? 1 : 0;
+    }
   }
 }
 
-IPopupMenuControl::MenuPanel::~MenuPanel()
+bool IPopupMenuControl::OnAccessibleAction(EAccessibleAction action, int nodeIdx, double value)
 {
-  mCellBounds.Empty(true);
-}
+  int panelIdx, itemIdx;
 
-IRECT* IPopupMenuControl::MenuPanel::HitTestCells(float x, float y) const
-{
-  for(auto i = 0; i < mCellBounds.GetSize(); i++)
+  if (!IsOpen() || !GetItemForNodeIdx(nodeIdx, panelIdx, itemIdx))
+    return false;
+
+  // The index is of a node as it was last described. If a sub-menu has opened in place of another since then, it could now
+  // be a different item, so the menus up to the node's panel have to be the ones that were described. N.B. closing a
+  // sub-menu doesn't change the nodes that come before it
+  for (int p = 0; p <= panelIdx; p++)
   {
-    IRECT* pR = mCellBounds.Get(i);
-    if(pR->Contains(x, y) && mMenu.GetItem(i)->GetEnabled())
-      return pR;
+    if (p >= static_cast<int>(mDescribedMenus.size()) || mDescribedMenus[p] != mMenuPanels[p]->mMenu)
+      return action == EAccessibleAction::Focus; // handled, so that the focus doesn't go to the node instead
   }
-  return nullptr;
+
+  switch (action)
+  {
+    case EAccessibleAction::Focus:
+      // The focus is where the highlight is, so move the highlight rather than letting the focus go to the node
+      if (itemIdx >= 0 && !IsSelectable(mMenuPanels[panelIdx]->GetItem(itemIdx)))
+        return true;
+
+      if (mState == kSubMenuAppearing || mScrollDirection)
+        StopTimers();
+
+      if (itemIdx != GetOpenSubMenuItemIdx(panelIdx))
+        ClosePanelsAfter(panelIdx);
+
+      mActivePanelIdx = panelIdx;
+      SetHighlightedItem(panelIdx, itemIdx >= 0 ? itemIdx : GetOpenSubMenuItemIdx(panelIdx));
+      return true;
+    case EAccessibleAction::Click:
+      if (itemIdx < 0)
+        return false;
+
+      mUsedKeyboard = true;
+      mActivePanelIdx = panelIdx;
+      ActivateItem(panelIdx, itemIdx, true);
+      return true;
+    default:
+      return false;
+  }
 }
