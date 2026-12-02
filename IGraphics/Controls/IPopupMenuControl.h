@@ -358,6 +358,7 @@ private:
   int mPrevFocusNodeIdx = 0;
   bool mUsedKeyboard = false; // \c true once a key has been used in the menu, in which case the focus ring is shown when the focus goes back
 
+  std::vector<const IPopupMenu*> mDescribedMenus; // The menu of each panel when GetAccessibleNodes() was last called, to check that node indices are current
   WDL_String mTypeAheadStr; // What has been typed recently, for jumping to an item
   TimePoint mTypeAheadTime;
 

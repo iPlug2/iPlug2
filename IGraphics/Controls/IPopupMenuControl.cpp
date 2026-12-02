@@ -50,6 +50,7 @@ bool IsExposed(const IPopupMenu::Item* pItem)
   return pItem && !pItem->GetIsSeparator();
 }
 
+/** Compares byte by byte, so case is ignored for ASCII only. Other characters have to match exactly */
 bool StartsWithNoCase(const char* str, const char* prefix)
 {
   for (; *prefix; str++, prefix++)
@@ -173,6 +174,7 @@ void IPopupMenuControl::CreatePopupMenu(IPopupMenu& menu, const IRECT& anchorAre
 
 void IPopupMenuControl::Dismiss()
 {
+  // N.B. the panels are only detached by Collapse(), after which the menu is no longer open
   if (!IsOpen())
     return;
 
@@ -208,7 +210,9 @@ void IPopupMenuControl::Expand(const IRECT& anchorArea)
 
   mState = kExpanding;
   SetPanelsOpacity(0.f);
-  UpdateBounds(true);
+
+  // If a menu is still on screen, its bounds are kept, so that what it covered gets redrawn
+  UpdateBounds(IsHidden());
   Hide(false);
   StartTimer(FADE_IN_DURATION);
 
@@ -686,6 +690,7 @@ bool IPopupMenuControl::OnKeyDown(float x, float y, const IKeyPress& key)
   if (!IsOpen())
     return false;
 
+  // Shortcuts (Cmd on macOS, Ctrl elsewhere, and Alt) go through, so that those of the host still work while the menu is open
   if (key.C || key.A)
     return false;
 
@@ -759,9 +764,14 @@ bool IPopupMenuControl::OnKeyDown(float x, float y, const IKeyPress& key)
       Dismiss();
       break;
     default:
-      if (static_cast<unsigned char>(key.utf8[0]) > 32)
+    {
+      // Control characters and delete are left out. N.B. matching ignores case for ASCII only
+      const unsigned char c = static_cast<unsigned char>(key.utf8[0]);
+
+      if (c > 32 && c != 127)
         TypeAhead(key.utf8);
       break;
+    }
   }
 
   // The menu is modal, so no key should get through to anything else
@@ -1350,6 +1360,8 @@ bool IPopupMenuControl::GetItemForNodeIdx(int nodeIdx, int& panelIdx, int& itemI
 void IPopupMenuControl::GetAccessibleNodes(IAccessibleNodeList& nodes)
 {
   // N.B. the order of the nodes has to match GetNodeIdx()
+  mDescribedMenus.clear();
+
   if (!IsOpen())
     return;
 
@@ -1362,6 +1374,8 @@ void IPopupMenuControl::GetAccessibleNodes(IAccessibleNodeList& nodes)
     const int openSubMenuItemIdx = GetOpenSubMenuItemIdx(p);
     const IPopupMenu::Item* pParentItem = p > 0 ? mMenuPanels[p - 1]->GetItem(panel.mParentItemIdx) : nullptr;
     const char* title = pParentItem ? pParentItem->GetText() : panel.mMenu->GetRootTitle();
+
+    mDescribedMenus.push_back(panel.mMenu);
 
     nodes.emplace_back();
     IAccessibleNode& panelNode = nodes.back();
@@ -1404,6 +1418,15 @@ bool IPopupMenuControl::OnAccessibleAction(EAccessibleAction action, int nodeIdx
 
   if (!IsOpen() || !GetItemForNodeIdx(nodeIdx, panelIdx, itemIdx))
     return false;
+
+  // The index is of a node as it was last described. If a sub-menu has opened in place of another since then, it could now
+  // be a different item, so the menus up to the node's panel have to be the ones that were described. N.B. closing a
+  // sub-menu doesn't change the nodes that come before it
+  for (int p = 0; p <= panelIdx; p++)
+  {
+    if (p >= static_cast<int>(mDescribedMenus.size()) || mDescribedMenus[p] != mMenuPanels[p]->mMenu)
+      return action == EAccessibleAction::Focus; // handled, so that the focus doesn't go to the node instead
+  }
 
   switch (action)
   {

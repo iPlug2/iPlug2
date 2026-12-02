@@ -378,6 +378,48 @@ TEST_CASE("IPopupMenuControl: a menu function can open another menu", "[integrat
   REQUIRE(f.mPopup->IsHidden());
 }
 
+TEST_CASE("IPopupMenuControl: a menu can take the place of one that is still on screen", "[integration][controls][popupmenu][lifecycle]")
+{
+  Fixture f;
+  IPopupMenu first {"First", {"One", "Two", "Three", "Four", "Five", "Six"}};
+  IPopupMenu second {"Second", {"Red"}};
+
+  f.mUI->CreatePopupMenu(*f.mProbe, first, kCaptionBounds);
+  f.FinishMenuAnimation();
+  const IRECT firstBounds = f.mPopup->GetRECT();
+
+  SECTION("while it is open")
+  {
+    REQUIRE(f.mPopup->IsOpen());
+  }
+
+  SECTION("while it is fading out")
+  {
+    f.mPopup->Dismiss();
+    REQUIRE(f.mPopup->GetState() == IPopupMenuControl::kCollapsing);
+  }
+
+  f.mUI->CreatePopupMenu(*f.mProbe, second, kProbeBounds);
+  REQUIRE(f.mPopup->IsOpen());
+
+  // What the first menu covered is redrawn
+  REQUIRE(f.mPopup->GetRECT().Contains(firstBounds));
+
+  float x = 0.f, y = 0.f;
+  f.FinishMenuAnimation();
+  REQUIRE_FALSE(f.FindItem("Two", x, y));
+  f.ClickItem("Red");
+  REQUIRE(f.mProbe->mPopupSelectionMenu == &second);
+  REQUIRE(f.mProbe->mPopupSelection == 0);
+
+  // Once it has gone, the next menu starts from its own bounds
+  f.FinishCollapse();
+  f.mUI->CreatePopupMenu(*f.mProbe, second, kProbeBounds);
+  REQUIRE_FALSE(f.mPopup->GetRECT().Contains(firstBounds));
+  f.mPopup->Dismiss();
+  f.FinishCollapse();
+}
+
 TEST_CASE("IPopupMenuControl: the menu can be changed by its owner as soon as something is chosen", "[integration][controls][popupmenu][lifecycle]")
 {
   Fixture f;
@@ -683,6 +725,53 @@ TEST_CASE("IPopupMenuControl: is described to assistive technology as a menu", "
   nodes.clear();
   f.mPopup->GetAccessibleNodes(nodes);
   REQUIRE(nodes.empty());
+}
+
+TEST_CASE("IPopupMenuControl: does not act on a node index that is out of date", "[integration][controls][popupmenu][accessibility]")
+{
+  Fixture f;
+  IPopupMenu menu {"Options"};
+  IPopupMenu* pSize = new IPopupMenu("Size", {"Small", "Large"});
+  IPopupMenu* pColour = new IPopupMenu("Colour", {"Red", "Green", "Blue"});
+  menu.AddItem("Size", pSize);
+  menu.AddItem("Colour", pColour);
+
+  f.mUI->CreatePopupMenu(*f.mProbe, menu, kProbeBounds);
+  f.FinishMenuAnimation();
+
+  IAccessibleNodeList nodes;
+  f.mPopup->GetAccessibleNodes(nodes);
+  REQUIRE(f.mPopup->OnAccessibleAction(EAccessibleAction::Click, 1));
+
+  nodes.clear();
+  f.mPopup->GetAccessibleNodes(nodes);
+  REQUIRE(nodes.size() == 6);
+  REQUIRE(std::string(nodes[5].label.Get()) == "Large");
+
+  // Another sub-menu takes the place of the one that was described, so node 5 would now be "Green"
+  REQUIRE(f.mPopup->OnAccessibleAction(EAccessibleAction::Click, 2));
+  REQUIRE_FALSE(f.mPopup->OnAccessibleAction(EAccessibleAction::Click, 5));
+  REQUIRE(f.mPopup->IsOpen());
+  REQUIRE(f.mProbe->mNumPopupSelections == 0);
+
+  // Focus is still reported as handled, so that it doesn't go to the node instead, but the highlight stays where it was
+  int focusNodeIdx = 0;
+  f.mUI->GetKeyboardFocus(&focusNodeIdx);
+  REQUIRE(f.mPopup->OnAccessibleAction(EAccessibleAction::Focus, 6));
+  int nodeIdx = 0;
+  REQUIRE(f.mUI->GetKeyboardFocus(&nodeIdx) == f.mPopup);
+  REQUIRE(nodeIdx == focusNodeIdx);
+
+  // Once the nodes have been described again, the index is current
+  nodes.clear();
+  f.mPopup->GetAccessibleNodes(nodes);
+  REQUIRE(nodes.size() == 7);
+  REQUIRE(std::string(nodes[5].label.Get()) == "Green");
+  REQUIRE(f.mPopup->OnAccessibleAction(EAccessibleAction::Click, 5));
+  REQUIRE(f.mProbe->mPopupSelectionMenu == pColour);
+  REQUIRE(f.mProbe->mPopupSelectionText == "Green");
+
+  f.FinishCollapse();
 }
 
 TEST_CASE("IPopupMenuControl: numbers the items of a menu that has a prefix", "[integration][controls][popupmenu][drawing]")
