@@ -171,7 +171,8 @@ public:
   void PopulateSampleRateList(HWND hwndDlg, RtAudio::DeviceInfo* pInputDevInfo, RtAudio::DeviceInfo* pOutputDevInfo);
   void PopulateAudioInputList(HWND hwndDlg, RtAudio::DeviceInfo* pInfo);
   void PopulateAudioOutputList(HWND hwndDlg, RtAudio::DeviceInfo* pInfo);
-  void PopulateDriverSpecificControls(HWND hwndDlg);
+  /** @param keepMissingDevices If the selected devices aren't connected, keep them selected along with their routing, rather than selecting others */
+  void PopulateDriverSpecificControls(HWND hwndDlg, bool keepMissingDevices = false);
   void PopulateAudioDialogs(HWND hwndDlg);
   bool PopulateMidiDialogs(HWND hwndDlg);
   void PopulatePreferencesDialog(HWND hwndDlg);
@@ -351,7 +352,7 @@ private:
 
   /** Change detection for devices the OS doesn't notify about (see CheckDevices) */
   std::string mMidiDeviceSignature;
-  std::string mAudioDeviceSignature;
+  std::optional<std::string> mAudioDeviceSignature; // empty until the first poll
   /** Main thread time (ms) when a pending device change will be handled; lets devices settle after they appear */
   uint32_t mDeviceRescanTime = 0;
   bool mDeviceRescanPending = false;

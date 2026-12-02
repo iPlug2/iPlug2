@@ -44,6 +44,8 @@ using namespace igraphics;
 #define IDT_DEVICE_TIMER 1004
 // How often the main window checks for audio and MIDI devices being connected or disconnected
 #define DEVICE_TIMER_RATE_MS 250
+// Shown after an audio device or MIDI port that's selected but not connected. It's used when it's connected again
+#define DEVICE_UNAVAILABLE_SUFFIX " (not connected)"
 
 // Guards WM_SIZE before the plugin window is open and the dialog has been sized to it. Until then the dialog's
 // client area is the size of its resource template, not the editor's, and passing that to OnParentWindowResize()
@@ -656,7 +658,7 @@ void IPlugAPPHost::PopulateAudioOutputList(HWND hwndDlg, RtAudio::DeviceInfo* in
 }
 
 // This has to get called after any change to audio driver/in dev/out dev
-void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
+void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg, bool keepMissingDevices)
 {
 #ifdef OS_WIN
   int driverType = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_DRIVER, CB_GETCURSEL, 0, 0);
@@ -690,8 +692,25 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
     return selectedIdx >= 0 ? selectedIdx : activeIdx >= 0 ? activeIdx : std::max(defaultIdx, 0);
   };
 
+  // When the device list is refreshed because devices were connected or disconnected, a selected device
+  // that isn't connected stays selected, with its routing, so that it's used again when it's reconnected.
+  // Otherwise another device is shown, and the state is made to match
+  auto isMissing = [&](const std::vector<uint32_t>& ids, const WDL_String& name) {
+    return keepMissingDevices && name.GetLength() &&
+           std::none_of(ids.begin(), ids.end(), [&](uint32_t id) { return GetAudioDeviceName(id) == name.Get(); });
+  };
+
+  bool keepInput = isMissing(mAudioInputDevIDs, mState.mAudioInDev);
+  const bool keepOutput = isMissing(mAudioOutputDevIDs, mState.mAudioOutDev);
+
   const int indevidx = findDevice(mAudioInputDevIDs, mState.mAudioInDev, mActiveState.mAudioInDev, mDefaultInputDev);
   const int outdevidx = findDevice(mAudioOutputDevIDs, mState.mAudioOutDev, mActiveState.mAudioOutDev, mDefaultOutputDev);
+
+  auto addMissingDevice = [&](int item, const WDL_String& name) {
+    WDL_String str(name.Get());
+    str.Append(DEVICE_UNAVAILABLE_SUFFIX);
+    SendDlgItemMessage(hwndDlg, item, CB_ADDSTRING, 0, (LPARAM) str.Get());
+  };
 
   for (auto id : mAudioInputDevIDs)
     SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_ADDSTRING,0,(LPARAM)GetAudioDeviceName(id).c_str());
@@ -699,11 +718,18 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
   for (auto id : mAudioOutputDevIDs)
     SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_ADDSTRING,0,(LPARAM)GetAudioDeviceName(id).c_str());
 
+  // A device that isn't connected is listed last
+  if (keepInput)
+    addMissingDevice(IDC_COMBO_AUDIO_IN_DEV, mState.mAudioInDev);
+
+  if (keepOutput)
+    addMissingDevice(IDC_COMBO_AUDIO_OUT_DEV, mState.mAudioOutDev);
+
   // If the stored device isn't in the list, another one is shown, so make the state match
-  if (mAudioInputDevIDs.size())
+  if (mAudioInputDevIDs.size() && !keepInput)
     mState.mAudioInDev.Set(GetAudioDeviceName(mAudioInputDevIDs[indevidx]).c_str());
 
-  if (mAudioOutputDevIDs.size())
+  if (mAudioOutputDevIDs.size() && !keepOutput)
     mState.mAudioOutDev.Set(GetAudioDeviceName(mAudioOutputDevIDs[outdevidx]).c_str());
 
   bool inputIsOutputDevice = false;
@@ -715,30 +741,48 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
   if (driverType == kDeviceASIO)
   {
     inputIsOutputDevice = true;
+    keepInput = keepOutput;
     mState.mAudioInDev.Set(mState.mAudioOutDev.Get());
     SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_RESETCONTENT, 0, 0);
 
-    if (mAudioOutputDevIDs.size())
+    if (keepOutput)
+      addMissingDevice(IDC_COMBO_AUDIO_IN_DEV, mState.mAudioOutDev);
+    else if (mAudioOutputDevIDs.size())
       SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_ADDSTRING, 0, (LPARAM) mState.mAudioOutDev.Get());
 
     SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_SETCURSEL, 0, 0);
   }
   else
 #endif
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_SETCURSEL, indevidx, 0);
+    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_SETCURSEL, keepInput ? mAudioInputDevIDs.size() : indevidx, 0);
 
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_SETCURSEL, outdevidx, 0);
+  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_SETCURSEL, keepOutput ? mAudioOutputDevIDs.size() : outdevidx, 0);
+
+  // For a device that isn't connected, enough channels for its routing to be shown unchanged, and
+  // only the selected sample rate, which then stays selected if the other device supports it
+  auto missingDeviceInfo = [&]() {
+    auto highest = [](const std::vector<int>& map) { return map.empty() ? 0 : std::max(0, *std::max_element(map.begin(), map.end())); };
+    RtAudio::DeviceInfo info;
+    info.inputChannels = highest(mState.mInputMap);
+    info.outputChannels = highest(mState.mOutputMap);
+    info.sampleRates = { mState.mAudioSR };
+    return info;
+  };
 
   RtAudio::DeviceInfo inputDevInfo;
   RtAudio::DeviceInfo outputDevInfo;
 
   // With no device, the routing shows no device channels
-  if (inputIsOutputDevice && mAudioOutputDevIDs.size())
+  if (keepInput)
+    inputDevInfo = missingDeviceInfo();
+  else if (inputIsOutputDevice && mAudioOutputDevIDs.size())
     inputDevInfo = mDAC->getDeviceInfo(mAudioOutputDevIDs[outdevidx]);
   else if (!inputIsOutputDevice && mAudioInputDevIDs.size())
     inputDevInfo = mDAC->getDeviceInfo(mAudioInputDevIDs[indevidx]);
 
-  if (mAudioOutputDevIDs.size())
+  if (keepOutput)
+    outputDevInfo = missingDeviceInfo();
+  else if (mAudioOutputDevIDs.size())
     outputDevInfo = mDAC->getDeviceInfo(mAudioOutputDevIDs[outdevidx]);
 
   PopulateAudioInputList(hwndDlg, &inputDevInfo);
@@ -777,9 +821,6 @@ void IPlugAPPHost::PopulateAudioDialogs(HWND hwndDlg)
   SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_BUF_SIZE, CB_SETCURSEL, iovsidx, 0);
 }
 
-// Shown after a MIDI port that's selected but not connected. It's opened when it's connected
-#define MIDI_UNAVAILABLE_SUFFIX " (not connected)"
-
 bool IPlugAPPHost::PopulateMidiDialogs(HWND hwndDlg)
 {
   if ( !mMidiIn || !mMidiOut )
@@ -800,7 +841,7 @@ bool IPlugAPPHost::PopulateMidiDialogs(HWND hwndDlg)
     if (idx < 0)
     {
       WDL_String str(selected.Get());
-      str.Append(MIDI_UNAVAILABLE_SUFFIX);
+      str.Append(DEVICE_UNAVAILABLE_SUFFIX);
       idx = SendDlgItemMessage(hwndDlg, combo, CB_ADDSTRING, 0, (LPARAM) str.Get());
     }
 
@@ -876,8 +917,8 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
     SendDlgItemMessage(hwndDlg, item, CB_GETLBTEXT, idx, (LPARAM) tempString.data());
     str.Set(tempString.c_str());
 
-    const int suffixLen = (int) strlen(MIDI_UNAVAILABLE_SUFFIX);
-    if (str.GetLength() > suffixLen && !strcmp(str.Get() + str.GetLength() - suffixLen, MIDI_UNAVAILABLE_SUFFIX))
+    const int suffixLen = (int) strlen(DEVICE_UNAVAILABLE_SUFFIX);
+    if (str.GetLength() > suffixLen && !strcmp(str.Get() + str.GetLength() - suffixLen, DEVICE_UNAVAILABLE_SUFFIX))
       str.SetLen(str.GetLength() - suffixLen);
   };
   
@@ -977,12 +1018,19 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
           if (HIWORD(wParam) == CBN_SELCHANGE)
           {
             int idx = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_GETCURSEL, 0, 0);
-            getComboString(mState.mAudioInDev, IDC_COMBO_AUDIO_IN_DEV, idx);
+            WDL_String name;
+            getComboString(name, IDC_COMBO_AUDIO_IN_DEV, idx);
 
-            // Reset the routing to the default for the new device
-            mState.mInputMap.clear();
+            if (strcmp(name.Get(), mState.mAudioInDev.Get()))
+            {
+              mState.mAudioInDev.Set(name.Get());
 
-            _this->PopulateDriverSpecificControls(hwndDlg);
+              // Reset the routing to the default for the new device
+              mState.mInputMap.clear();
+
+              // A device that isn't connected (the other one, or this one if it was reselected) stays selected
+              _this->PopulateDriverSpecificControls(hwndDlg, true);
+            }
           }
           break;
 
@@ -990,12 +1038,19 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
           if (HIWORD(wParam) == CBN_SELCHANGE)
           {
             int idx = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_DEV, CB_GETCURSEL, 0, 0);
-            getComboString(mState.mAudioOutDev, IDC_COMBO_AUDIO_OUT_DEV, idx);
+            WDL_String name;
+            getComboString(name, IDC_COMBO_AUDIO_OUT_DEV, idx);
 
-            // Reset the routing to the default for the new device
-            mState.mOutputMap.clear();
+            if (strcmp(name.Get(), mState.mAudioOutDev.Get()))
+            {
+              mState.mAudioOutDev.Set(name.Get());
 
-            _this->PopulateDriverSpecificControls(hwndDlg);
+              // Reset the routing to the default for the new device
+              mState.mOutputMap.clear();
+
+              // A device that isn't connected (the other one, or this one if it was reselected) stays selected
+              _this->PopulateDriverSpecificControls(hwndDlg, true);
+            }
           }
           break;
 

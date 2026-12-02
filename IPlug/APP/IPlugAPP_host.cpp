@@ -1263,9 +1263,10 @@ void IPlugAPPHost::CheckDevices()
   {
     std::string sig = GetAlsaCardSignature();
 
+    // No cards is a valid signature, so a card connected after the last one was disconnected is noticed
     if (sig != mAudioDeviceSignature)
     {
-      if (!mAudioDeviceSignature.empty())
+      if (mAudioDeviceSignature)
         mAudioDevicesChanged = true;
 
       mAudioDeviceSignature = std::move(sig);
@@ -1343,7 +1344,7 @@ void IPlugAPPHost::CheckDevices()
     }
 
     if (mPrefsDlg)
-      PopulateDriverSpecificControls(mPrefsDlg);
+      PopulateDriverSpecificControls(mPrefsDlg, true);
   }
 
   // MIDI
