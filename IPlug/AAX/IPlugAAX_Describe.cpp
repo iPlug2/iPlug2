@@ -143,15 +143,17 @@ AAX_Result GetEffectDescriptions(AAX_ICollection* pC)
         
     for (int i = 0; i < setupInfo.mNumAuxOutputStems; ++i)
     {
-      setupInfo.mAuxOutputStemFormats[i] = (AAX_EStemFormat) GetAPIBusTypeForChannelIOConfig(configIdx, ERoute::kOutput, i, pConfig);
-      
+      // aux output stem i corresponds to output bus i+1 (bus 0 is the main output)
+      setupInfo.mAuxOutputStemFormats[i] = (AAX_EStemFormat) GetAPIBusTypeForChannelIOConfig(configIdx, ERoute::kOutput, i+1, pConfig);
+
 #ifdef AAX_AOS_STRS
       static const char* aaxAOSStrs[] = {AAX_AOS_STRS};
       setupInfo.mAuxOutputStemNames[i] = aaxAOSStrs[i];
 #else
-      WDL_String str;
-      str.SetFormatted(MAX_BUS_NAME_LEN, "Output %i", i+2);
-      setupInfo.mAuxOutputStemNames[i] = str.Get();
+      // static storage, since setupInfo only holds a pointer, which must still be valid in StaticDescribe()
+      static char aaxAOSStrs[kMaxAuxOutputStems][MAX_BUS_NAME_LEN];
+      snprintf(aaxAOSStrs[i], MAX_BUS_NAME_LEN, "Output %i", i+2);
+      setupInfo.mAuxOutputStemNames[i] = aaxAOSStrs[i];
 #endif
     }
     

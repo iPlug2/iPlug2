@@ -41,6 +41,11 @@ using namespace igraphics;
 #endif
 
 #define IDT_SCREENSHOT_TIMER 1001
+#define IDT_DEVICE_TIMER 1004
+// How often the main window checks for audio and MIDI devices being connected or disconnected
+#define DEVICE_TIMER_RATE_MS 250
+// Shown after an audio device or MIDI port that's selected but not connected. It's used when it's connected again
+#define DEVICE_UNAVAILABLE_SUFFIX " (not connected)"
 
 // Guards WM_SIZE before the plugin window is open and the dialog has been sized to it. Until then the dialog's
 // client area is the size of its resource template, not the editor's, and passing that to OnParentWindowResize()
@@ -81,6 +86,514 @@ static void CentreNextOwnedDialog(HWND pOwner)
 static void CentreNextOwnedDialog(HWND) {}
 #endif
 
+
+#pragma mark - Channel routing panel
+
+// The preferences dialog is defined in each project's resources, so the per-channel routing and the level
+// meters are added to it at runtime: the dialog is widened and this panel fills the new space. It has a
+// column for the plug-in's inputs and one for its outputs. Each row picks the device channel for a plug-in
+// channel and shows its level. Plug-ins with more channels than fit are paged
+namespace
+{
+  // Layout, in dialog units
+  constexpr int kPanelWidth = 250;
+  constexpr int kColumnX[2] = { 8, 128 };
+  constexpr int kHeaderY = 8;
+  constexpr int kPageComboY = 22;
+  constexpr int kRowsY = 24;
+  constexpr int kPagedRowsY = 40;
+  constexpr int kRowHeight = 17;
+  constexpr int kLabelWidth = 26;
+  constexpr int kComboX = 28;
+  constexpr int kComboWidth = 40;
+  constexpr int kMeterX = 72;
+  constexpr int kMeterWidth = 40;
+  constexpr int kMeterHeight = 6;
+
+  // Control IDs within the panel
+  constexpr int kPageComboID = 1000; // + column
+  constexpr int kRowComboID = 1100; // + column * kMaxRows + row
+  constexpr int kMaxRows = 64;
+
+  constexpr int kMeterTimerID = 1;
+  constexpr int kMeterTimerMs = 33;
+  constexpr float kMeterFloorDB = -60.f;
+  constexpr float kMeterDecay = 0.92f; // per tick, about 20 dB/s
+  constexpr uint32_t kClipHoldMs = 2000;
+
+  struct RoutingColumn
+  {
+    ERoute mDirection = ERoute::kInput;
+    int mNPlugChans = 0;
+    int mNDeviceChans = 0;
+    int mPage = 0;
+    HWND mHeader = nullptr;
+    HWND mPageCombo = nullptr;
+    std::vector<HWND> mLabels;
+    std::vector<HWND> mCombos;
+    std::vector<float> mLevels;       // per plug-in channel, with decay
+    std::vector<uint32_t> mClipUntil; // per plug-in channel, GetTickCount() time the clip indicator turns off
+  };
+
+  struct RoutingPanel
+  {
+    HWND mDlg = nullptr;   // the preferences dialog
+    HWND mPanel = nullptr;
+    HWND mStatus = nullptr; // in the dialog, where the old stereo channel menus were
+    float mScaleX = 1.5f;  // pixels per dialog unit
+    float mScaleY = 1.5f;
+    int mRowsY = kRowsY;
+    int mRowsPerPage = 1;
+    RoutingColumn mColumns[2];
+    WDL_String mStatusText;
+  };
+
+  RoutingPanel sPanel;
+
+  // IGraphics undefines FillRect, which SWELL defines as a macro
+  void FillRectWithBrush(HDC dc, const RECT* pRect, HBRUSH brush)
+  {
+  #ifdef OS_WIN
+    ::FillRect(dc, pRect, brush);
+  #else
+    SWELL_FillRect(dc, pRect, brush);
+  #endif
+  }
+
+  bool RectIsEmpty(const RECT& r) { return r.right <= r.left || r.bottom <= r.top; }
+
+  // Adds a control's rect, in the dialog's client coordinates, to area
+  void AddControlRect(HWND hwndDlg, HWND hwnd, RECT& area)
+  {
+    RECT r;
+    GetWindowRect(hwnd, &r);
+    ScreenToClient(hwndDlg, (POINT*) &r.left);
+    ScreenToClient(hwndDlg, (POINT*) &r.right);
+    // SWELL on macOS can return rects with top > bottom
+    if (r.top > r.bottom)
+      std::swap(r.top, r.bottom);
+
+    if (RectIsEmpty(area))
+      area = r;
+    else
+    {
+      area.left = std::min(area.left, r.left);
+      area.top = std::min(area.top, r.top);
+      area.right = std::max(area.right, r.right);
+      area.bottom = std::max(area.bottom, r.bottom);
+    }
+  }
+
+  int ToPixelsX(int du) { return static_cast<int>(std::lround(du * sPanel.mScaleX)); }
+  int ToPixelsY(int du) { return static_cast<int>(std::lround(du * sPanel.mScaleY)); }
+
+  // Creates a control in a window, positioned in dialog units
+  HWND MakeControl(HWND parent, bool combo, const char* label, int id, int x, int y, int w, int h)
+  {
+  #ifdef OS_WIN
+    HWND hwnd = CreateWindowExA(0, combo ? "COMBOBOX" : "STATIC", combo ? "" : label,
+                                WS_CHILD | WS_VISIBLE | (combo ? (WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS) : SS_LEFT),
+                                ToPixelsX(x), ToPixelsY(y), ToPixelsX(w), ToPixelsY(combo ? 200 : h),
+                                parent, (HMENU)(INT_PTR) id, gHINSTANCE, nullptr);
+    SendMessage(hwnd, WM_SETFONT, SendMessage(sPanel.mDlg, WM_GETFONT, 0, 0), FALSE);
+    return hwnd;
+  #else
+    SWELL_MakeSetCurParms(sPanel.mScaleX, sPanel.mScaleY, 0, 0, parent, false, false);
+    HWND hwnd = combo ? SWELL_MakeCombo(id, x, y, w, 200, CBS_DROPDOWNLIST) : SWELL_MakeLabel(-1, label, id, x, y, w, h, 0);
+    SWELL_MakeSetCurParms(1, 1, 0, 0, nullptr, false, false);
+    return hwnd;
+  #endif
+  }
+
+  RECT MeterRect(int col, int row)
+  {
+    const int x = kColumnX[col] + kMeterX;
+    const int y = sPanel.mRowsY + row * kRowHeight + 4;
+    return { ToPixelsX(x), ToPixelsY(y), ToPixelsX(x + kMeterWidth), ToPixelsY(y + kMeterHeight) };
+  }
+
+  // Shows the rows of a column's current page
+  void UpdateRoutingRows(int col, const std::vector<int>& map)
+  {
+    RoutingColumn& column = sPanel.mColumns[col];
+    const bool isInput = column.mDirection == ERoute::kInput;
+
+    for (int row = 0; row < sPanel.mRowsPerPage; row++)
+    {
+      const int chan = column.mPage * sPanel.mRowsPerPage + row;
+      const bool visible = chan < column.mNPlugChans;
+      ShowWindow(column.mLabels[row], visible ? SW_SHOW : SW_HIDE);
+      ShowWindow(column.mCombos[row], visible ? SW_SHOW : SW_HIDE);
+
+      if (!visible)
+        continue;
+
+      WDL_String str;
+      str.SetFormatted(32, "%s %i", isInput ? "In" : "Out", chan + 1);
+      SetWindowText(column.mLabels[row], str.Get());
+
+      HWND combo = column.mCombos[row];
+      SendMessage(combo, CB_RESETCONTENT, 0, 0);
+      SendMessage(combo, CB_ADDSTRING, 0, (LPARAM) "-");
+
+      for (int i = 0; i < column.mNDeviceChans; i++)
+      {
+        str.SetFormatted(32, "%i", i + 1);
+        SendMessage(combo, CB_ADDSTRING, 0, (LPARAM) str.Get());
+      }
+
+      const int deviceChan = chan < static_cast<int>(map.size()) ? map[chan] : 0;
+      SendMessage(combo, CB_SETCURSEL, std::clamp(deviceChan, 0, column.mNDeviceChans), 0);
+      EnableWindow(combo, column.mNDeviceChans > 0);
+    }
+
+    if (sPanel.mPanel)
+      InvalidateRect(sPanel.mPanel, nullptr, TRUE);
+  }
+
+  // Called when the device (and so its channel count) or the routing changes
+  void PopulateRoutingColumn(ERoute direction, int nPlugChans, int nDeviceChans, const std::vector<int>& map)
+  {
+    if (!sPanel.mPanel)
+      return;
+
+    const int col = direction == ERoute::kInput ? 0 : 1;
+    RoutingColumn& column = sPanel.mColumns[col];
+    column.mNPlugChans = nPlugChans;
+    column.mNDeviceChans = nDeviceChans;
+
+    const int nPages = std::max(1, (nPlugChans + sPanel.mRowsPerPage - 1) / sPanel.mRowsPerPage);
+    column.mPage = std::min(column.mPage, nPages - 1);
+
+    SendMessage(column.mPageCombo, CB_RESETCONTENT, 0, 0);
+
+    for (int page = 0; page < nPages; page++)
+    {
+      WDL_String str;
+      const int first = page * sPanel.mRowsPerPage + 1;
+      str.SetFormatted(32, "%i-%i", first, std::min(nPlugChans, first + sPanel.mRowsPerPage - 1));
+      SendMessage(column.mPageCombo, CB_ADDSTRING, 0, (LPARAM) str.Get());
+    }
+
+    SendMessage(column.mPageCombo, CB_SETCURSEL, column.mPage, 0);
+    ShowWindow(column.mPageCombo, nPages > 1 ? SW_SHOW : SW_HIDE);
+
+    WDL_String header;
+    if (nPlugChans == 0)
+      header.Set(direction == ERoute::kInput ? "No inputs" : "No outputs");
+    else
+      header.Set(direction == ERoute::kInput ? "Plug-in in  <  Device" : "Plug-in out  >  Device");
+    SetWindowText(column.mHeader, header.Get());
+
+    UpdateRoutingRows(col, map);
+  }
+
+  // Hides the dialog's old stereo channel menus, which the panel replaces
+  void HideLegacyChannelControls(HWND hwndDlg, RECT& area)
+  {
+    const int ids[] = { IDC_COMBO_AUDIO_IN_L, IDC_COMBO_AUDIO_IN_R, IDC_COMBO_AUDIO_OUT_L, IDC_COMBO_AUDIO_OUT_R };
+    area = {};
+
+    for (int id : ids)
+    {
+      if (HWND hwnd = GetDlgItem(hwndDlg, id))
+      {
+        AddControlRect(hwndDlg, hwnd, area);
+        ShowWindow(hwnd, SW_HIDE);
+      }
+    }
+
+    // Their labels have no IDs, so find them by text
+    for (HWND hwnd = GetWindow(hwndDlg, GW_CHILD); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT))
+    {
+      char text[64] = {};
+      GetWindowText(hwnd, text, sizeof(text));
+      const char* prefixes[] = { "Input 1", "Input 2", "Output 1", "Output 2" };
+
+      for (const char* prefix : prefixes)
+      {
+        if (!strncmp(text, prefix, strlen(prefix)))
+        {
+          AddControlRect(hwndDlg, hwnd, area);
+          ShowWindow(hwnd, SW_HIDE);
+        }
+      }
+    }
+  }
+
+  void CreateRoutingPanel(HWND hwndDlg, int nPlugIns, int nPlugOuts, DLGPROC proc)
+  {
+    sPanel = RoutingPanel();
+    sPanel.mDlg = hwndDlg;
+
+    // Pixels per dialog unit, so that the panel matches the dialog's scale on every platform
+  #ifdef OS_WIN
+    RECT du = { 0, 0, 1000, 1000 };
+    MapDialogRect(hwndDlg, &du);
+    sPanel.mScaleX = du.right / 1000.f;
+    sPanel.mScaleY = du.bottom / 1000.f;
+  #else
+    if (HWND ok = GetDlgItem(hwndDlg, IDOK))
+    {
+      RECT r;
+      GetWindowRect(ok, &r);
+      if (r.right - r.left > 0)
+        sPanel.mScaleX = sPanel.mScaleY = (r.right - r.left) / 50.f; // OK is 50 dialog units wide in the template
+    }
+  #endif
+
+    RECT legacyArea;
+    HideLegacyChannelControls(hwndDlg, legacyArea);
+
+    RECT client;
+    GetClientRect(hwndDlg, &client);
+    const int panelX = client.right;
+    const int panelW = ToPixelsX(kPanelWidth);
+    const int panelH = client.bottom;
+
+    // Widen the dialog, keeping it centred
+    RECT wr;
+    GetWindowRect(hwndDlg, &wr);
+    SetWindowPos(hwndDlg, nullptr, wr.left - panelW / 2, wr.top, (wr.right - wr.left) + panelW, std::abs(wr.bottom - wr.top), SWP_NOZORDER | SWP_NOACTIVATE);
+
+  #ifdef OS_WIN
+    // An empty child dialog, so that the panel gets a DLGPROC as it does with SWELL below
+    struct alignas(4) { DLGTEMPLATE mTemplate; WORD mMenu, mClass, mTitle; } dlgTemplate = {};
+    dlgTemplate.mTemplate.style = WS_CHILD | WS_VISIBLE | DS_CONTROL;
+    sPanel.mPanel = CreateDialogIndirectParamA(gHINSTANCE, &dlgTemplate.mTemplate, hwndDlg, proc, 0);
+  #else
+    sPanel.mPanel = CreateDialogParam(gHINSTANCE, nullptr, hwndDlg, proc, 0);
+  #endif
+
+    if (!sPanel.mPanel)
+      return;
+
+    SetWindowPos(sPanel.mPanel, nullptr, panelX, 0, panelW, panelH, SWP_NOZORDER | SWP_NOACTIVATE);
+    ShowWindow(sPanel.mPanel, SW_SHOW);
+
+    const int panelHeightDU = static_cast<int>(panelH / sPanel.mScaleY);
+    const int maxChans = std::max(nPlugIns, nPlugOuts);
+    const int unpagedRows = std::max(1, (panelHeightDU - kRowsY - 8) / kRowHeight);
+    const bool paged = maxChans > unpagedRows;
+    sPanel.mRowsY = paged ? kPagedRowsY : kRowsY;
+    sPanel.mRowsPerPage = std::clamp(paged ? (panelHeightDU - kPagedRowsY - 8) / kRowHeight : unpagedRows, 1, kMaxRows);
+
+    for (int col = 0; col < 2; col++)
+    {
+      RoutingColumn& column = sPanel.mColumns[col];
+      column.mDirection = col == 0 ? ERoute::kInput : ERoute::kOutput;
+      const int nChans = col == 0 ? nPlugIns : nPlugOuts;
+      column.mLevels.assign(nChans, 0.f);
+      column.mClipUntil.assign(nChans, 0);
+
+      const int x = kColumnX[col];
+      column.mHeader = MakeControl(sPanel.mPanel, false, "", 0, x, kHeaderY, kMeterX + kMeterWidth, 10);
+      column.mPageCombo = MakeControl(sPanel.mPanel, true, "", kPageComboID + col, x + kComboX, kPageComboY, kComboWidth + 20, 14);
+      ShowWindow(column.mPageCombo, SW_HIDE);
+
+      for (int row = 0; row < sPanel.mRowsPerPage; row++)
+      {
+        const int y = sPanel.mRowsY + row * kRowHeight;
+        column.mLabels.push_back(MakeControl(sPanel.mPanel, false, "", 0, x, y + 2, kLabelWidth, 10));
+        column.mCombos.push_back(MakeControl(sPanel.mPanel, true, "", kRowComboID + col * kMaxRows + row, x + kComboX, y, kComboWidth, 14));
+      }
+    }
+
+    // Where the old stereo menus were, say what's actually running, which may not be what's selected
+    if (!RectIsEmpty(legacyArea))
+    {
+      const int x = static_cast<int>(legacyArea.left / sPanel.mScaleX);
+      const int y = static_cast<int>(legacyArea.top / sPanel.mScaleY);
+      const int w = static_cast<int>((legacyArea.right - legacyArea.left) / sPanel.mScaleX);
+      const int h = static_cast<int>((legacyArea.bottom - legacyArea.top) / sPanel.mScaleY);
+      sPanel.mStatus = MakeControl(hwndDlg, false, "", 0, x, y, std::max(w, 100), std::max(h, 30));
+    }
+
+    SetTimer(sPanel.mPanel, kMeterTimerID, kMeterTimerMs, nullptr);
+  }
+
+  void PaintMeters(HWND hwnd)
+  {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+
+    HBRUSH background = CreateSolidBrush(RGB(32, 32, 32));
+    HBRUSH green = CreateSolidBrush(RGB(64, 200, 80));
+    HBRUSH yellow = CreateSolidBrush(RGB(230, 200, 40));
+    HBRUSH red = CreateSolidBrush(RGB(230, 50, 40));
+    HBRUSH clipOff = CreateSolidBrush(RGB(80, 24, 24));
+
+    const uint32_t now = GetTickCount();
+
+    for (int col = 0; col < 2; col++)
+    {
+      const RoutingColumn& column = sPanel.mColumns[col];
+
+      for (int row = 0; row < sPanel.mRowsPerPage; row++)
+      {
+        const int chan = column.mPage * sPanel.mRowsPerPage + row;
+
+        if (chan >= column.mNPlugChans)
+          break;
+
+        const RECT r = MeterRect(col, row);
+        const int clipW = std::max(3, ToPixelsX(3));
+        RECT bar = { r.left, r.top, r.right - clipW - 1, r.bottom };
+        RECT clip = { r.right - clipW, r.top, r.right, r.bottom };
+
+        FillRectWithBrush(dc, &bar, background);
+
+        const float level = column.mLevels[chan];
+        const float db = level > 0.f ? 20.f * std::log10(level) : kMeterFloorDB;
+        const float frac = std::clamp((db - kMeterFloorDB) / -kMeterFloorDB, 0.f, 1.f);
+        const int width = bar.right - bar.left;
+        const int lit = static_cast<int>(frac * width);
+
+        // green to -18 dB, yellow to -6 dB, red above
+        const int segments[3] = { static_cast<int>(width * (42.f / 60.f)), static_cast<int>(width * (54.f / 60.f)), width };
+        HBRUSH brushes[3] = { green, yellow, red };
+        int start = 0;
+
+        for (int i = 0; i < 3 && start < lit; i++)
+        {
+          RECT seg = { bar.left + start, bar.top, bar.left + std::min(lit, segments[i]), bar.bottom };
+          FillRectWithBrush(dc, &seg, brushes[i]);
+          start = segments[i];
+        }
+
+        FillRectWithBrush(dc, &clip, static_cast<int32_t>(column.mClipUntil[chan] - now) > 0 ? red : clipOff);
+      }
+    }
+
+    DeleteObject(background);
+    DeleteObject(green);
+    DeleteObject(yellow);
+    DeleteObject(red);
+    DeleteObject(clipOff);
+
+    EndPaint(hwnd, &ps);
+  }
+}
+
+//static
+WDL_DLGRET IPlugAPPHost::RoutingPanelProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+  IPlugAPPHost* _this = sInstance.get();
+
+  switch (uMsg)
+  {
+    case WM_INITDIALOG:
+      return TRUE;
+
+    case WM_PAINT:
+      PaintMeters(hwndDlg);
+      return TRUE;
+
+    case WM_TIMER:
+    {
+      if (wParam != kMeterTimerID || !_this)
+        return 0;
+
+      const uint32_t now = GetTickCount();
+
+      for (int col = 0; col < 2; col++)
+      {
+        RoutingColumn& column = sPanel.mColumns[col];
+
+        for (int chan = 0; chan < static_cast<int>(column.mLevels.size()); chan++)
+        {
+          const float peak = _this->GetAndResetPeak(column.mDirection, chan);
+          column.mLevels[chan] = std::max(peak, column.mLevels[chan] * kMeterDecay);
+
+          if (peak >= 1.f)
+            column.mClipUntil[chan] = now + kClipHoldMs;
+        }
+
+        for (int row = 0; row < sPanel.mRowsPerPage && column.mPage * sPanel.mRowsPerPage + row < column.mNPlugChans; row++)
+        {
+          RECT r = MeterRect(col, row);
+          InvalidateRect(hwndDlg, &r, FALSE);
+        }
+      }
+
+      // What's actually running
+      if (sPanel.mStatus)
+      {
+        WDL_String status;
+        const AppState& active = _this->mActiveState;
+
+        if (_this->mDAC && _this->mDAC->isStreamRunning())
+        {
+          status.SetFormatted(512, "Running: %u Hz, %u samples\n%s", active.mAudioSR, _this->mBufferSize, active.mAudioOutDev.Get());
+
+          if (!_this->StateDevicesAreActive())
+            status.Append("\n(selected device not active)");
+        }
+        else if (_this->mNoIO || _this->IsScreenshotMode())
+          status.Set("Audio disabled");
+        else
+          status.Set("Audio stopped");
+
+        if (strcmp(status.Get(), sPanel.mStatusText.Get()))
+        {
+          sPanel.mStatusText.Set(status.Get());
+          SetWindowText(sPanel.mStatus, status.Get());
+        }
+      }
+
+      return 0;
+    }
+
+    case WM_COMMAND:
+    {
+      if (HIWORD(wParam) != CBN_SELCHANGE || !_this)
+        return 0;
+
+      const int id = LOWORD(wParam);
+
+      if (id == kPageComboID || id == kPageComboID + 1)
+      {
+        const int col = id - kPageComboID;
+        sPanel.mColumns[col].mPage = std::max(0, (int) SendMessage((HWND) lParam, CB_GETCURSEL, 0, 0));
+        UpdateRoutingRows(col, col == 0 ? _this->mState.mInputMap : _this->mState.mOutputMap);
+      }
+      else if (id >= kRowComboID && id < kRowComboID + 2 * kMaxRows)
+      {
+        const int col = (id - kRowComboID) / kMaxRows;
+        const int row = (id - kRowComboID) % kMaxRows;
+        RoutingColumn& column = sPanel.mColumns[col];
+        const int chan = column.mPage * sPanel.mRowsPerPage + row;
+        std::vector<int>& map = col == 0 ? _this->mState.mInputMap : _this->mState.mOutputMap;
+
+        if (chan >= static_cast<int>(map.size()))
+          return 0;
+
+        map[chan] = std::max(0, (int) SendMessage((HWND) lParam, CB_GETCURSEL, 0, 0));
+
+        // Make the change heard straight away if it's for the devices that are running. The stream has the
+        // channels the plug-in uses open, so a channel above those needs a restart
+        if (_this->StateDevicesAreActive())
+        {
+          const int nOpen = _this->GetNStreamChannels(column.mDirection);
+
+          if (map[chan] <= nOpen)
+            _this->SetLiveChannelMap(column.mDirection, map);
+          else
+            _this->TryToChangeAudio(false);
+        }
+      }
+
+      return 0;
+    }
+
+    case WM_DESTROY:
+      KillTimer(hwndDlg, kMeterTimerID);
+      sPanel = RoutingPanel();
+      return 0;
+  }
+
+  return 0;
+}
 
 // check the input and output devices, find matching srs
 void IPlugAPPHost::PopulateSampleRateList(HWND hwndDlg, RtAudio::DeviceInfo* inputDevInfo, RtAudio::DeviceInfo* outputDevInfo)
@@ -130,64 +643,22 @@ void IPlugAPPHost::PopulateSampleRateList(HWND hwndDlg, RtAudio::DeviceInfo* inp
   SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_SR, CB_SETCURSEL, sridx, 0);
 }
 
-// The plug-in's channels map to a contiguous block of device channels starting at chanL.
-// Fills the first-channel menu with every valid start, shows the derived second channel in the
-// (disabled) second menu, and makes chanL/chanR valid for the device
-static void PopulateChannelMenus(HWND hwndDlg, int idL, int idR, int nDeviceChans, int nPlugChans, uint32_t& chanL, uint32_t& chanR)
-{
-  WDL_String buf;
-
-  SendDlgItemMessage(hwndDlg, idL, CB_RESETCONTENT, 0, 0);
-  SendDlgItemMessage(hwndDlg, idR, CB_RESETCONTENT, 0, 0);
-
-  const int nUsed = std::min(nPlugChans, nDeviceChans); // device channels the stream opens
-  const int nStarts = nDeviceChans - nUsed + 1; // possible first channels
-
-  if (nDeviceChans <= 0 || nUsed <= 0)
-  {
-    EnableWindow(GetDlgItem(hwndDlg, idL), FALSE);
-    EnableWindow(GetDlgItem(hwndDlg, idR), FALSE);
-    return;
-  }
-
-  for (int i = 0; i < nStarts; i++)
-  {
-    buf.SetFormatted(20, "%i", i + 1);
-    SendDlgItemMessage(hwndDlg, idL, CB_ADDSTRING, 0, (LPARAM) buf.Get());
-  }
-
-  for (int i = 0; i < nDeviceChans; i++)
-  {
-    buf.SetFormatted(20, "%i", i + 1);
-    SendDlgItemMessage(hwndDlg, idR, CB_ADDSTRING, 0, (LPARAM) buf.Get());
-  }
-
-  if (chanL < 1 || chanL > static_cast<uint32_t>(nStarts))
-    chanL = 1;
-
-  chanR = nUsed > 1 ? chanL + 1 : chanL; // a mono device feeds both sides
-
-  SendDlgItemMessage(hwndDlg, idL, CB_SETCURSEL, chanL - 1, 0);
-  SendDlgItemMessage(hwndDlg, idR, CB_SETCURSEL, chanR - 1, 0);
-
-  EnableWindow(GetDlgItem(hwndDlg, idL), nStarts > 1);
-  EnableWindow(GetDlgItem(hwndDlg, idR), FALSE);
-}
-
 void IPlugAPPHost::PopulateAudioInputList(HWND hwndDlg, RtAudio::DeviceInfo* info)
 {
-  PopulateChannelMenus(hwndDlg, IDC_COMBO_AUDIO_IN_L, IDC_COMBO_AUDIO_IN_R, info->inputChannels,
-                       GetPlug()->MaxNChannels(ERoute::kInput), mState.mAudioInChanL, mState.mAudioInChanR);
+  const int nDeviceChans = info ? static_cast<int>(info->inputChannels) : 0;
+  ValidateChannelMap(ERoute::kInput, mState.mInputMap, nDeviceChans);
+  PopulateRoutingColumn(ERoute::kInput, GetPlug()->MaxNChannels(ERoute::kInput), nDeviceChans, mState.mInputMap);
 }
 
 void IPlugAPPHost::PopulateAudioOutputList(HWND hwndDlg, RtAudio::DeviceInfo* info)
 {
-  PopulateChannelMenus(hwndDlg, IDC_COMBO_AUDIO_OUT_L, IDC_COMBO_AUDIO_OUT_R, info->outputChannels,
-                       GetPlug()->MaxNChannels(ERoute::kOutput), mState.mAudioOutChanL, mState.mAudioOutChanR);
+  const int nDeviceChans = info ? static_cast<int>(info->outputChannels) : 0;
+  ValidateChannelMap(ERoute::kOutput, mState.mOutputMap, nDeviceChans);
+  PopulateRoutingColumn(ERoute::kOutput, GetPlug()->MaxNChannels(ERoute::kOutput), nDeviceChans, mState.mOutputMap);
 }
 
 // This has to get called after any change to audio driver/in dev/out dev
-void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
+void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg, bool keepMissingDevices)
 {
 #ifdef OS_WIN
   int driverType = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_DRIVER, CB_GETCURSEL, 0, 0);
@@ -203,33 +674,62 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
   }
 #endif
 
-  int indevidx = 0;
-  int outdevidx = 0;
-
   SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_RESETCONTENT,0,0);
   SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_RESETCONTENT,0,0);
 
-  for (int i = 0; i<mAudioInputDevIDs.size(); i++)
-  {
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_ADDSTRING,0,(LPARAM)GetAudioDeviceName(mAudioInputDevIDs[i]).c_str());
+  // Selects the device in mState. If it isn't connected, the one that's running instead, or the default
+  auto findDevice = [&](const std::vector<uint32_t>& ids, const WDL_String& selected, const WDL_String& active, const std::optional<uint32_t>& defaultID) {
+    int selectedIdx = -1, activeIdx = -1, defaultIdx = -1;
 
-    if (std::string_view(GetAudioDeviceName(mAudioInputDevIDs[i])) == mState.mAudioInDev.Get())
-      indevidx = i;
-  }
+    for (int i = 0; i < static_cast<int>(ids.size()); i++)
+    {
+      const std::string name = GetAudioDeviceName(ids[i]);
+      if (selectedIdx < 0 && name == selected.Get()) selectedIdx = i;
+      if (activeIdx < 0 && name == active.Get()) activeIdx = i;
+      if (defaultID && ids[i] == *defaultID) defaultIdx = i;
+    }
 
-  for (int i = 0; i<mAudioOutputDevIDs.size(); i++)
-  {
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_ADDSTRING,0,(LPARAM)GetAudioDeviceName(mAudioOutputDevIDs[i]).c_str());
+    return selectedIdx >= 0 ? selectedIdx : activeIdx >= 0 ? activeIdx : std::max(defaultIdx, 0);
+  };
 
-    if (std::string_view(GetAudioDeviceName(mAudioOutputDevIDs[i])) == mState.mAudioOutDev.Get())
-      outdevidx = i;
-  }
+  // When the device list is refreshed because devices were connected or disconnected, a selected device
+  // that isn't connected stays selected, with its routing, so that it's used again when it's reconnected.
+  // Otherwise another device is shown, and the state is made to match
+  auto isMissing = [&](const std::vector<uint32_t>& ids, const WDL_String& name) {
+    return keepMissingDevices && name.GetLength() &&
+           std::none_of(ids.begin(), ids.end(), [&](uint32_t id) { return GetAudioDeviceName(id) == name.Get(); });
+  };
 
-  // If the stored device isn't in the list, the first one is shown, so make the state match
-  if (mAudioInputDevIDs.size())
+  bool keepInput = isMissing(mAudioInputDevIDs, mState.mAudioInDev);
+  const bool keepOutput = isMissing(mAudioOutputDevIDs, mState.mAudioOutDev);
+
+  const int indevidx = findDevice(mAudioInputDevIDs, mState.mAudioInDev, mActiveState.mAudioInDev, mDefaultInputDev);
+  const int outdevidx = findDevice(mAudioOutputDevIDs, mState.mAudioOutDev, mActiveState.mAudioOutDev, mDefaultOutputDev);
+
+  auto addMissingDevice = [&](int item, const WDL_String& name) {
+    WDL_String str(name.Get());
+    str.Append(DEVICE_UNAVAILABLE_SUFFIX);
+    SendDlgItemMessage(hwndDlg, item, CB_ADDSTRING, 0, (LPARAM) str.Get());
+  };
+
+  for (auto id : mAudioInputDevIDs)
+    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_ADDSTRING,0,(LPARAM)GetAudioDeviceName(id).c_str());
+
+  for (auto id : mAudioOutputDevIDs)
+    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_ADDSTRING,0,(LPARAM)GetAudioDeviceName(id).c_str());
+
+  // A device that isn't connected is listed last
+  if (keepInput)
+    addMissingDevice(IDC_COMBO_AUDIO_IN_DEV, mState.mAudioInDev);
+
+  if (keepOutput)
+    addMissingDevice(IDC_COMBO_AUDIO_OUT_DEV, mState.mAudioOutDev);
+
+  // If the stored device isn't in the list, another one is shown, so make the state match
+  if (mAudioInputDevIDs.size() && !keepInput)
     mState.mAudioInDev.Set(GetAudioDeviceName(mAudioInputDevIDs[indevidx]).c_str());
 
-  if (mAudioOutputDevIDs.size())
+  if (mAudioOutputDevIDs.size() && !keepOutput)
     mState.mAudioOutDev.Set(GetAudioDeviceName(mAudioOutputDevIDs[outdevidx]).c_str());
 
   bool inputIsOutputDevice = false;
@@ -241,41 +741,52 @@ void IPlugAPPHost::PopulateDriverSpecificControls(HWND hwndDlg)
   if (driverType == kDeviceASIO)
   {
     inputIsOutputDevice = true;
+    keepInput = keepOutput;
+    mState.mAudioInDev.Set(mState.mAudioOutDev.Get());
     SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_RESETCONTENT, 0, 0);
 
-    if (mAudioOutputDevIDs.size())
+    if (keepOutput)
+      addMissingDevice(IDC_COMBO_AUDIO_IN_DEV, mState.mAudioOutDev);
+    else if (mAudioOutputDevIDs.size())
       SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_ADDSTRING, 0, (LPARAM) mState.mAudioOutDev.Get());
 
     SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_SETCURSEL, 0, 0);
   }
   else
 #endif
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_SETCURSEL, indevidx, 0);
+    SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_IN_DEV,CB_SETCURSEL, keepInput ? mAudioInputDevIDs.size() : indevidx, 0);
 
-  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_SETCURSEL, outdevidx, 0);
+  SendDlgItemMessage(hwndDlg,IDC_COMBO_AUDIO_OUT_DEV,CB_SETCURSEL, keepOutput ? mAudioOutputDevIDs.size() : outdevidx, 0);
+
+  // For a device that isn't connected, enough channels for its routing to be shown unchanged, and
+  // only the selected sample rate, which then stays selected if the other device supports it
+  auto missingDeviceInfo = [&]() {
+    auto highest = [](const std::vector<int>& map) { return map.empty() ? 0 : std::max(0, *std::max_element(map.begin(), map.end())); };
+    RtAudio::DeviceInfo info;
+    info.inputChannels = highest(mState.mInputMap);
+    info.outputChannels = highest(mState.mOutputMap);
+    info.sampleRates = { mState.mAudioSR };
+    return info;
+  };
 
   RtAudio::DeviceInfo inputDevInfo;
   RtAudio::DeviceInfo outputDevInfo;
 
-  if (inputIsOutputDevice)
-  {
-    if (mAudioOutputDevIDs.size())
-    {
-      inputDevInfo = mDAC->getDeviceInfo(mAudioOutputDevIDs[outdevidx]);
-      PopulateAudioInputList(hwndDlg, &inputDevInfo);
-    }
-  }
-  else if (mAudioInputDevIDs.size())
-  {
+  // With no device, the routing shows no device channels
+  if (keepInput)
+    inputDevInfo = missingDeviceInfo();
+  else if (inputIsOutputDevice && mAudioOutputDevIDs.size())
+    inputDevInfo = mDAC->getDeviceInfo(mAudioOutputDevIDs[outdevidx]);
+  else if (!inputIsOutputDevice && mAudioInputDevIDs.size())
     inputDevInfo = mDAC->getDeviceInfo(mAudioInputDevIDs[indevidx]);
-    PopulateAudioInputList(hwndDlg, &inputDevInfo);
-  }
 
-  if (mAudioOutputDevIDs.size())
-  {
+  if (keepOutput)
+    outputDevInfo = missingDeviceInfo();
+  else if (mAudioOutputDevIDs.size())
     outputDevInfo = mDAC->getDeviceInfo(mAudioOutputDevIDs[outdevidx]);
-    PopulateAudioOutputList(hwndDlg, &outputDevInfo);
-  }
+
+  PopulateAudioInputList(hwndDlg, &inputDevInfo);
+  PopulateAudioOutputList(hwndDlg, &outputDevInfo);
 
   PopulateSampleRateList(hwndDlg, &inputDevInfo, &outputDevInfo);
 }
@@ -314,61 +825,50 @@ bool IPlugAPPHost::PopulateMidiDialogs(HWND hwndDlg)
 {
   if ( !mMidiIn || !mMidiOut )
     return false;
-  else
+
+  // Called again when ports are connected or disconnected, so start from empty menus
+  const int combos[] = { IDC_COMBO_MIDI_IN_DEV, IDC_COMBO_MIDI_OUT_DEV, IDC_COMBO_MIDI_IN_CHAN, IDC_COMBO_MIDI_OUT_CHAN };
+  for (int combo : combos)
+    SendDlgItemMessage(hwndDlg, combo, CB_RESETCONTENT, 0, 0);
+
+  auto populate = [&](int combo, const std::vector<std::string>& names, const WDL_String& selected) {
+    for (const auto& name : names)
+      SendDlgItemMessage(hwndDlg, combo, CB_ADDSTRING, 0, (LPARAM) name.c_str());
+
+    LRESULT idx = SendDlgItemMessage(hwndDlg, combo, CB_FINDSTRINGEXACT, -1, (LPARAM) selected.Get());
+
+    // A port that isn't connected stays selected, so it can be used when it is
+    if (idx < 0)
+    {
+      WDL_String str(selected.Get());
+      str.Append(DEVICE_UNAVAILABLE_SUFFIX);
+      idx = SendDlgItemMessage(hwndDlg, combo, CB_ADDSTRING, 0, (LPARAM) str.Get());
+    }
+
+    SendDlgItemMessage(hwndDlg, combo, CB_SETCURSEL, idx, 0);
+  };
+
+  populate(IDC_COMBO_MIDI_IN_DEV, mMidiInputDevNames, mState.mMidiInDev);
+  populate(IDC_COMBO_MIDI_OUT_DEV, mMidiOutputDevNames, mState.mMidiOutDev);
+
+  // Populate MIDI channel dialogs
+
+  SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_CHAN,CB_ADDSTRING,0,(LPARAM)"all");
+  SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_CHAN,CB_ADDSTRING,0,(LPARAM)"all");
+
+  WDL_String buf;
+
+  for (int i=0; i<16; i++)
   {
-    for (int i=0; i<mMidiInputDevNames.size(); i++)
-    {
-      SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_DEV,CB_ADDSTRING,0,(LPARAM)mMidiInputDevNames[i].c_str());
-    }
-
-    LRESULT indevidx = SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_DEV,CB_FINDSTRINGEXACT, -1, (LPARAM)mState.mMidiInDev.Get());
-
-    // if the midi port name wasn't found update the ini file, and set to off
-    if (indevidx == -1)
-    {
-      mState.mMidiInDev.Set("off");
-      UpdateINI();
-      indevidx = 0;
-    }
-
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_DEV,CB_SETCURSEL, indevidx, 0);
-
-    for (int i=0; i<mMidiOutputDevNames.size(); i++)
-    {
-      SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_DEV,CB_ADDSTRING,0,(LPARAM)mMidiOutputDevNames[i].c_str());
-    }
-
-    LRESULT outdevidx = SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_DEV,CB_FINDSTRINGEXACT, -1, (LPARAM)mState.mMidiOutDev.Get());
-
-    // if the midi port name wasn't found update the ini file, and set to off
-    if (outdevidx == -1)
-    {
-      mState.mMidiOutDev.Set("off");
-      UpdateINI();
-      outdevidx = 0;
-    }
-
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_DEV,CB_SETCURSEL, outdevidx, 0);
-
-    // Populate MIDI channel dialogs
-
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_CHAN,CB_ADDSTRING,0,(LPARAM)"all");
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_CHAN,CB_ADDSTRING,0,(LPARAM)"all");
-
-    WDL_String buf;
-
-    for (int i=0; i<16; i++)
-    {
-      buf.SetFormatted(20, "%i", i+1);
-      SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_CHAN,CB_ADDSTRING,0,(LPARAM)buf.Get());
-      SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_CHAN,CB_ADDSTRING,0,(LPARAM)buf.Get());
-    }
-
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_CHAN,CB_SETCURSEL, (LPARAM)mState.mMidiInChan, 0);
-    SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_CHAN,CB_SETCURSEL, (LPARAM)mState.mMidiOutChan, 0);
-
-    return true;
+    buf.SetFormatted(20, "%i", i+1);
+    SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_CHAN,CB_ADDSTRING,0,(LPARAM)buf.Get());
+    SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_CHAN,CB_ADDSTRING,0,(LPARAM)buf.Get());
   }
+
+  SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_IN_CHAN,CB_SETCURSEL, (LPARAM)mState.mMidiInChan, 0);
+  SendDlgItemMessage(hwndDlg,IDC_COMBO_MIDI_OUT_CHAN,CB_SETCURSEL, (LPARAM)mState.mMidiOutChan, 0);
+
+  return true;
 }
 
 #ifdef OS_WIN
@@ -412,11 +912,14 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
   AppState& mActiveState = _this->mActiveState;
 
   auto getComboString = [&](WDL_String& str, int item, WPARAM idx) {
-    std::string tempString;
     long len = (long) SendDlgItemMessage(hwndDlg, item, CB_GETLBTEXTLEN, idx, 0) + 1;
-    tempString.reserve(len);
+    std::string tempString(std::max(len, 1L), '\0');
     SendDlgItemMessage(hwndDlg, item, CB_GETLBTEXT, idx, (LPARAM) tempString.data());
     str.Set(tempString.c_str());
+
+    const int suffixLen = (int) strlen(DEVICE_UNAVAILABLE_SUFFIX);
+    if (str.GetLength() > suffixLen && !strcmp(str.Get() + str.GetLength() - suffixLen, DEVICE_UNAVAILABLE_SUFFIX))
+      str.SetLen(str.GetLength() - suffixLen);
   };
   
   // Switching driver type in the dialog closes the stream. If the user then switches back,
@@ -435,24 +938,32 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
       WDL_UTF8_HookComboBox(GetDlgItem(hwndDlg, IDC_COMBO_MIDI_IN_DEV));
       WDL_UTF8_HookComboBox(GetDlgItem(hwndDlg, IDC_COMBO_MIDI_OUT_DEV));
 #endif
+      _this->mPrefsDlg = hwndDlg;
+      CreateRoutingPanel(hwndDlg, _this->GetPlug()->MaxNChannels(ERoute::kInput), _this->GetPlug()->MaxNChannels(ERoute::kOutput), RoutingPanelProc);
       _this->PopulatePreferencesDialog(hwndDlg);
       mTempState = mState;
-      
+
       return TRUE;
+
+    case WM_DESTROY:
+      _this->mPrefsDlg = nullptr;
+      return 0;
 
     case WM_COMMAND:
       switch (LOWORD(wParam))
       {
         case IDOK:
-          if (mActiveState != mState || audioStopped())
+          if (!_this->AudioSettingsInStateAreEqual(mActiveState, mState) || audioStopped())
             _this->TryToChangeAudio();
 
+          _this->mPrefsDlg = nullptr;
           EndDialog(hwndDlg, IDOK); // INI file will be changed see MainDialogProc
           break;
         case IDAPPLY:
           _this->TryToChangeAudio();
           break;
         case IDCANCEL:
+          _this->mPrefsDlg = nullptr;
           EndDialog(hwndDlg, IDCANCEL);
 
           // if state has been changed reset to previous state, INI file won't be changed
@@ -460,11 +971,18 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
               || !_this->MIDISettingsInStateAreEqual(mState, mTempState)
               || audioStopped())
           {
+            const bool midiChanged = !_this->MIDISettingsInStateAreEqual(mState, mTempState);
             mState = mTempState;
 
             _this->TryToChangeAudioDriverType();
             _this->ProbeAudioIO();
             _this->TryToChangeAudio();
+
+            if (midiChanged)
+            {
+              _this->SelectMIDIDevice(ERoute::kInput, mState.mMidiInDev.Get());
+              _this->SelectMIDIDevice(ERoute::kOutput, mState.mMidiOutDev.Get());
+            }
           }
 
           break;
@@ -487,11 +1005,9 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
               if (_this->mAudioOutputDevIDs.size())
                 mState.mAudioOutDev.Set(_this->GetAudioDeviceName(_this->mAudioOutputDevIDs[0]).c_str());
 
-              // Reset IO
-              mState.mAudioInChanL = 1; // inputs too
-              mState.mAudioInChanR = 2;
-              mState.mAudioOutChanL = 1;
-              mState.mAudioOutChanR = 2;
+              // Reset the routing to the default for the new devices
+              mState.mInputMap.clear();
+              mState.mOutputMap.clear();
 
               _this->PopulateAudioDialogs(hwndDlg);
             }
@@ -502,13 +1018,19 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
           if (HIWORD(wParam) == CBN_SELCHANGE)
           {
             int idx = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_DEV, CB_GETCURSEL, 0, 0);
-            getComboString(mState.mAudioInDev, IDC_COMBO_AUDIO_IN_DEV, idx);
+            WDL_String name;
+            getComboString(name, IDC_COMBO_AUDIO_IN_DEV, idx);
 
-            // Reset IO
-            mState.mAudioInChanL = 1;
-            mState.mAudioInChanR = 2;
+            if (strcmp(name.Get(), mState.mAudioInDev.Get()))
+            {
+              mState.mAudioInDev.Set(name.Get());
 
-            _this->PopulateDriverSpecificControls(hwndDlg);
+              // Reset the routing to the default for the new device
+              mState.mInputMap.clear();
+
+              // A device that isn't connected (the other one, or this one if it was reselected) stays selected
+              _this->PopulateDriverSpecificControls(hwndDlg, true);
+            }
           }
           break;
 
@@ -516,56 +1038,23 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
           if (HIWORD(wParam) == CBN_SELCHANGE)
           {
             int idx = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_DEV, CB_GETCURSEL, 0, 0);
-            getComboString(mState.mAudioOutDev, IDC_COMBO_AUDIO_OUT_DEV, idx);
+            WDL_String name;
+            getComboString(name, IDC_COMBO_AUDIO_OUT_DEV, idx);
 
-            // Reset IO
-            mState.mAudioOutChanL = 1;
-            mState.mAudioOutChanR = 2;
+            if (strcmp(name.Get(), mState.mAudioOutDev.Get()))
+            {
+              mState.mAudioOutDev.Set(name.Get());
 
-            _this->PopulateDriverSpecificControls(hwndDlg);
+              // Reset the routing to the default for the new device
+              mState.mOutputMap.clear();
+
+              // A device that isn't connected (the other one, or this one if it was reselected) stays selected
+              _this->PopulateDriverSpecificControls(hwndDlg, true);
+            }
           }
           break;
 
-        // The second channel always follows the first (see PopulateChannelMenus), so its
-        // menu is disabled and only the first-channel menus change the state
-        case IDC_COMBO_AUDIO_IN_L:
-          if (HIWORD(wParam) == CBN_SELCHANGE)
-          {
-            mState.mAudioInChanL = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_L, CB_GETCURSEL, 0, 0) + 1;
-            const bool stereo = _this->GetPlug()->MaxNChannels(ERoute::kInput) > 1 &&
-                                SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_R, CB_GETCOUNT, 0, 0) > (LRESULT) mState.mAudioInChanL;
-            mState.mAudioInChanR = stereo ? mState.mAudioInChanL + 1 : mState.mAudioInChanL;
-            SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_R, CB_SETCURSEL, mState.mAudioInChanR - 1, 0);
-          }
-          break;
-
-        case IDC_COMBO_AUDIO_IN_R:
-          if (HIWORD(wParam) == CBN_SELCHANGE)
-            SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_IN_R, CB_SETCURSEL, mState.mAudioInChanR - 1, 0);
-          break;
-
-        case IDC_COMBO_AUDIO_OUT_L:
-          if (HIWORD(wParam) == CBN_SELCHANGE)
-          {
-            mState.mAudioOutChanL = (int) SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_L, CB_GETCURSEL, 0, 0) + 1;
-            const bool stereo = _this->GetPlug()->MaxNChannels(ERoute::kOutput) > 1 &&
-                                SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_R, CB_GETCOUNT, 0, 0) > (LRESULT) mState.mAudioOutChanL;
-            mState.mAudioOutChanR = stereo ? mState.mAudioOutChanL + 1 : mState.mAudioOutChanL;
-            SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_R, CB_SETCURSEL, mState.mAudioOutChanR - 1, 0);
-          }
-          break;
-
-        case IDC_COMBO_AUDIO_OUT_R:
-          if (HIWORD(wParam) == CBN_SELCHANGE)
-            SendDlgItemMessage(hwndDlg, IDC_COMBO_AUDIO_OUT_R, CB_SETCURSEL, mState.mAudioOutChanR - 1, 0);
-          break;
-
-//        case IDC_CB_MONO_INPUT:
-//          if (SendDlgItemMessage(hwndDlg,IDC_CB_MONO_INPUT, BM_GETCHECK, 0, 0) == BST_CHECKED)
-//            mState.mAudioInIsMono = 1;
-//          else
-//            mState.mAudioInIsMono = 0;
-//          break;
+        // Channel routing is in the routing panel, see RoutingPanelProc
 
         case IDC_COMBO_AUDIO_BUF_SIZE: // follow through
           if (HIWORD(wParam) == CBN_SELCHANGE)
@@ -726,6 +1215,11 @@ WDL_DLGRET IPlugAPPHost::MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
       {
         SetTimer(hwndDlg, IDT_SCREENSHOT_TIMER, 500, nullptr); // 500ms delay
       }
+      else if (!pAppHost->IsNoIO())
+      {
+        // Notices audio and MIDI devices being connected and disconnected, see CheckDevices
+        SetTimer(hwndDlg, IDT_DEVICE_TIMER, DEVICE_TIMER_RATE_MS, nullptr);
+      }
 
       return 1;
     }
@@ -765,6 +1259,12 @@ WDL_DLGRET IPlugAPPHost::MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
         return 0;
       }
 #endif
+      if (wParam == IDT_DEVICE_TIMER)
+      {
+        if (pAppHost)
+          pAppHost->CheckDevices();
+        return 0;
+      }
       if (wParam == IDT_SCREENSHOT_TIMER)
       {
         KillTimer(hwndDlg, IDT_SCREENSHOT_TIMER);
@@ -781,7 +1281,15 @@ WDL_DLGRET IPlugAPPHost::MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
       }
       break;
     }
+#ifdef OS_WIN
+    case WM_DEVICECHANGE:
+      // Sent to top level windows when devices are added or removed (DBT_DEVNODES_CHANGED)
+      if (pAppHost)
+        pAppHost->NotifyDevicesChanged();
+      return TRUE;
+#endif
     case WM_DESTROY:
+      KillTimer(hwndDlg, IDT_DEVICE_TIMER);
       pAppHost->CloseWindow();
       gHWND = NULL;
       sPlugWindowOpen = false;
