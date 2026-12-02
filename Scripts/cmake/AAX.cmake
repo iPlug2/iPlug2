@@ -88,7 +88,6 @@ if(NOT TARGET iPlug2::AAX)
     AAX_API
     IPLUG_EDITOR=1
     IPLUG_DSP=1
-    IPLUG2_CMAKE_BUILD  # Disables #pragma comment(lib) in IPlugAAX.h - CMake handles linking
   )
 
   # Suppress AAX SDK related warnings

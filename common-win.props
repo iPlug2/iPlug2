@@ -69,7 +69,9 @@
     <AAX_INC_PATHS>$(IPLUG_PATH)\AAX;$(AAX_SDK)\Interfaces;$(AAX_SDK)\Interfaces\ACF;</AAX_INC_PATHS>
     <AAX_DEFS>AAX_API;IPLUG_EDITOR=1;IPLUG_DSP=1;_WINDOWS;WIN32;_WIN32;WINDOWS_VERSION;_LIB;_CRT_SECURE_NO_WARNINGS;_CRT_SECURE_NO_DEPRECATE;_CRT_NONSTDC_NO_DEPRECATE</AAX_DEFS>
     <ALL_DEFS>WIN32;_CRT_SECURE_NO_DEPRECATE;_CRT_NONSTDC_NO_DEPRECATE;NOMINMAX</ALL_DEFS>
-    <AAX_LIBS>wininet.lib;odbc32.lib;odbccp32.lib;psapi.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comctl32.lib;</AAX_LIBS>
+    <AAX_LIB_PROJECT>$(MSBuildThisFileDirectory)IPlug\AAX\IPlugAAXLibrary.vcxproj</AAX_LIB_PROJECT>
+    <AAX_LIB_PATH>$(AAX_SDK)\Libs\iPlug2\$(Platform)\$(Configuration)\AAXLibrary.lib</AAX_LIB_PATH>
+    <AAX_LIBS>$(AAX_LIB_PATH);wininet.lib;odbc32.lib;odbccp32.lib;psapi.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comctl32.lib;</AAX_LIBS>
     <APP_LIBS>dsound.lib;winmm.lib;</APP_LIBS>
     <CLAP_ARM64EC_COMMAND_ARGS>$(SolutionDir)$(SolutionName).RPP</CLAP_ARM64EC_COMMAND_ARGS>
     <CLAP_X64_COMMAND_ARGS>$(SolutionDir)$(SolutionName).RPP</CLAP_X64_COMMAND_ARGS>
@@ -96,7 +98,7 @@
     </ClCompile>
     <Link>
       <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(STATIC_LIBS_PATH);$(ACCESSKIT_LIB_PATH);$(AAX_SDK)\Libs\$(Configuration);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalLibraryDirectories>$(STATIC_LIBS_PATH);$(ACCESSKIT_LIB_PATH);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <ImportLibrary>$(IntDir)$(TargetName).lib</ImportLibrary>
     </Link>
     <Lib>
@@ -315,4 +317,10 @@
       <Value>$(CLAP_X64_PATH)</Value>
     </BuildMacro>
   </ItemGroup>
+  <!-- AAX plug-in projects: build the AAX SDK's AAXLibrary static library for the current configuration/platform
+       (with the static runtime that iPlug2 uses), so there is no need to build or modify the SDK's own projects -->
+  <Target Name="IPlugBuildAAXLibrary" BeforeTargets="Link" Condition="'$(TargetExt)'=='.aaxplugin'">
+    <Error Condition="!Exists('$(AAX_SDK)\Libs\AAXLibrary\source')" Text="AAX SDK not found at $(AAX_SDK). Extract the AAX SDK there, or set the AAX_SDK property/environment variable to its location." />
+    <MSBuild Projects="$(AAX_LIB_PROJECT)" Properties="Configuration=$(Configuration);Platform=$(Platform);PlatformToolset=$(PlatformToolset);AAX_SDK=$(AAX_SDK)" />
+  </Target>
 </Project>
