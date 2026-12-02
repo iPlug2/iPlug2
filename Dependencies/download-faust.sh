@@ -15,7 +15,9 @@
 #
 # Usage:
 #   ./download-faust.sh [--platform apple|windows|linux]                    download the pinned release (FAUST_BUILDER_VERSION below), verifying its checksums
-#   ./download-faust.sh [--platform apple|windows|linux] v2.96.0            download another release (not verified, there are no pinned checksums for it)
+#   ./download-faust.sh [--platform apple|windows|linux] --allow-unverified v2.96.0
+#                                                                           download another release. There are no pinned checksums for it, so it is
+#                                                                           not verified, and --allow-unverified is required
 #   ./download-faust.sh [--platform apple|windows|linux] --local <dir>      copy from a local faust-builder build folder (e.g. ~/faust-builder/build)
 #
 # The platform defaults to the one the script runs on (windows in Git Bash/MSYS2, linux, otherwise apple).
@@ -37,7 +39,7 @@ DEST="$PWD/Build/faust"
 REPO_URL="https://github.com/iPlug2/faust-builder/releases"
 
 usage() {
-  echo "usage: $0 [--platform apple|windows|linux] [version | --local <faust-builder build dir>]"
+  echo "usage: $0 [--platform apple|windows|linux] [--allow-unverified <version> | --local <faust-builder build dir>]"
   exit 1
 }
 
@@ -52,6 +54,12 @@ if [ "$1" == "--platform" ]; then
   shift 2 || usage
 fi
 [ "$PLATFORM" == "apple" ] || [ "$PLATFORM" == "windows" ] || [ "$PLATFORM" == "linux" ] || usage
+
+ALLOW_UNVERIFIED=0
+if [ "$1" == "--allow-unverified" ]; then
+  ALLOW_UNVERIFIED=1
+  shift
+fi
 
 # Everything is assembled in a temporary folder, which replaces Build/faust only when it is complete
 TMP="$(mktemp -d)"
@@ -139,6 +147,17 @@ else
     SHA256_LIB="$SHA256_XCFRAMEWORK"
   fi
 
+  # Only the pinned release has checksums. Anything else has to be asked for explicitly, before anything is downloaded
+  VERIFY=1
+  if [ "$VERSION" != "$FAUST_BUILDER_VERSION" ] || [ -z "$SHA256_LIB" ]; then
+    VERIFY=0
+    if [ "$ALLOW_UNVERIFIED" != "1" ]; then
+      echo "error: there are no pinned checksums for $VERSION ($PLATFORM), so the download can't be verified."
+      echo "       The pinned release is $FAUST_BUILDER_VERSION. To download $VERSION anyway, pass --allow-unverified before the version."
+      exit 1
+    fi
+  fi
+
   echo "Downloading libfaust $VERSION for $PLATFORM from $REPO_URL"
   if ! curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -o "$TMP/$LIB_ASSET" "$BASE_URL/$LIB_ASSET"; then
     echo "error: downloading $LIB_ASSET failed (does release $VERSION have it?)"
@@ -156,7 +175,7 @@ else
     exit 1
   fi
 
-  if [ "$VERSION" == "$FAUST_BUILDER_VERSION" ] && [ -n "$SHA256_LIB" ]; then
+  if [ "$VERIFY" == "1" ]; then
     verify "$TMP/$LIB_ASSET" "$SHA256_LIB"
     verify "$TMP/libfaust-headers.tar.gz" "$SHA256_HEADERS"
     verify "$TMP/faust-libraries.tar.gz" "$SHA256_LIBRARIES"
