@@ -29,8 +29,13 @@ extern "C" bool SaveWindowScreenshot(void* hwnd, const char* path);
 #include <unistd.h>
 #include <sys/wait.h>
 #include <cerrno>
+#include <strings.h>
 #define GET_MENU() GetMenu(gHWND)
-static bool SaveWindowScreenshot(HWND, const char*) { return false; }
+static bool SaveWindowScreenshot(HWND, const char* path)
+{
+  iplug::IPlugAPPHost* pAppHost = iplug::IPlugAPPHost::sInstance.get();
+  return pAppHost && pAppHost->SaveEditorScreenshot(path);
+}
 #endif
 
 using namespace iplug;
@@ -82,8 +87,115 @@ static void CentreNextOwnedDialog(HWND pOwner)
 {
   SetTimer(pOwner, IDT_CENTRE_DIALOG_TIMER, 1, CentreOwnedDialogs);
 }
+
+// Opens a file or URL with the desktop's default application
+static void OpenWithDefaultApp(const char* pFileOrURL)
+{
+  // Double-fork so the launched process is reparented to init and the
+  // intermediate child is reaped here — no zombie accumulation.
+  pid_t pid = fork();
+  if (pid == 0)
+  {
+    pid_t grandchild = fork();
+    if (grandchild == 0)
+    {
+      execlp("xdg-open", "xdg-open", pFileOrURL, (char*)nullptr);
+      _exit(127);
+    }
+    _exit(grandchild > 0 ? 0 : 1);
+  }
+  if (pid > 0)
+  {
+    int status;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  }
+}
+
+// Whether a menu item's shortcut text, e.g. "Ctrl+Shift+S", is the key pressed
+static bool ShortcutMatches(const char* pShortcut, const IKeyPress& key)
+{
+  bool ctrl = false, shift = false, alt = false;
+  const char* pKey = pShortcut;
+
+  for (const char* pPlus = strchr(pKey, '+'); pPlus && pPlus != pKey; pPlus = strchr(pKey, '+'))
+  {
+    const size_t len = pPlus - pKey;
+    if (len == 4 && !strncasecmp(pKey, "Ctrl", len)) ctrl = true;
+    else if (len == 5 && !strncasecmp(pKey, "Shift", len)) shift = true;
+    else if (len == 3 && !strncasecmp(pKey, "Alt", len)) alt = true;
+    else return false;
+    pKey = pPlus + 1;
+  }
+
+  // Keys without Ctrl or Alt are left to the editor
+  if ((!ctrl && !alt) || strlen(pKey) != 1)
+    return false;
+
+  char pressed = 0;
+  if (key.VK >= kVK_A && key.VK <= kVK_Z)
+    pressed = static_cast<char>('A' + (key.VK - kVK_A));
+  else if (key.VK >= kVK_0 && key.VK <= kVK_9)
+    pressed = static_cast<char>('0' + (key.VK - kVK_0));
+  else if (key.utf8[0] && !key.utf8[1])
+    pressed = key.utf8[0];
+
+  return pressed && toupper(pressed) == toupper(*pKey) && key.C == ctrl && key.S == shift && key.A == alt;
+}
+
+// Returns the command ID of the enabled menu item whose shortcut is the key pressed, or 0
+static int FindMenuShortcut(HMENU pMenu, const IKeyPress& key)
+{
+  const int count = GetMenuItemCount(pMenu);
+
+  for (int i = 0; i < count; i++)
+  {
+    char text[256] = {};
+    MENUITEMINFO mii = {};
+    mii.cbSize = sizeof(mii);
+    mii.fMask = MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_TYPE;
+    mii.dwTypeData = text;
+    mii.cch = sizeof(text);
+
+    if (!GetMenuItemInfo(pMenu, i, TRUE, &mii))
+      continue;
+
+    if (mii.hSubMenu)
+    {
+      if (const int id = FindMenuShortcut(mii.hSubMenu, key))
+        return id;
+    }
+    else if (mii.fType != MFT_SEPARATOR && !(mii.fState & MFS_GRAYED))
+    {
+      if (const char* pTab = strchr(text, '\t'); pTab && ShortcutMatches(pTab + 1, key))
+        return static_cast<int>(mii.wID);
+    }
+  }
+
+  return 0;
+}
 #else
 static void CentreNextOwnedDialog(HWND) {}
+#endif
+
+#ifdef OS_LINUX
+// SWELL's generic backend has no keyboard accelerators, and key presses go to the
+// editor's X11 window rather than the SWELL window, so IGraphicsLinux calls this
+// in APP builds before passing a key press to the editor. It carries out the menu
+// item whose shortcut, written after a tab in its text (e.g. "Live Edit Mode\tCtrl+E"),
+// is the key pressed, like accelerators on Windows and key equivalents on macOS
+bool IPlugAPPHandleKeyboardShortcut(const IKeyPress& key)
+{
+  // Not while a modal dialog such as the preferences is open
+  if (!gHWND || !IsWindowEnabled(gHWND))
+    return false;
+
+  HMENU pMenu = GetMenu(gHWND);
+  const int id = pMenu ? FindMenuShortcut(pMenu, key) : 0;
+
+  // Posted, so the command runs from the SWELL message loop rather than while
+  // the editor is dispatching its X11 events
+  return id && PostMessage(gHWND, WM_COMMAND, id, 0);
+}
 #endif
 
 
@@ -1089,26 +1201,7 @@ WDL_DLGRET IPlugAPPHost::PreferencesDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wPar
               system("open \"/Applications/Utilities/Audio MIDI Setup.app\"");
             }
             #elif defined OS_LINUX
-            {
-              // Double-fork so the launched process is reparented to init and the
-              // intermediate child is reaped here — no zombie accumulation.
-              pid_t pid = fork();
-              if (pid == 0)
-              {
-                pid_t grandchild = fork();
-                if (grandchild == 0)
-                {
-                  execlp("xdg-open", "xdg-open", "https://alsa-project.org", (char*)nullptr);
-                  _exit(127);
-                }
-                _exit(grandchild > 0 ? 0 : 1);
-              }
-              if (pid > 0)
-              {
-                int status;
-                while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-              }
-            }
+            OpenWithDefaultApp("https://alsa-project.org");
             #endif
           }
           break;
@@ -1378,10 +1471,15 @@ WDL_DLGRET IPlugAPPHost::MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
                             tempPath,
                             PLUG_NAME,
                             timestamp);
-          #elif defined OS_MAC
+          #else
+          // TMPDIR ends with a separator on macOS but usually not on Linux
           const char* tmpDir = getenv("TMPDIR");
-          path.SetFormatted(512, "%s%s_screenshot_%s.png",
-                            tmpDir ? tmpDir : "/tmp/",
+          if (!tmpDir || !*tmpDir)
+            tmpDir = "/tmp/";
+          const size_t tmpDirLen = strlen(tmpDir);
+          path.SetFormatted(512, "%s%s%s_screenshot_%s.png",
+                            tmpDir,
+                            tmpDir[tmpDirLen - 1] == '/' ? "" : "/",
                             PLUG_NAME,
                             timestamp);
           #endif
@@ -1400,6 +1498,8 @@ WDL_DLGRET IPlugAPPHost::MainDlgProc(HWND hwndDlg, UINT uMsg, WPARAM wParam, LPA
               WDL_String cmd;
               cmd.SetFormatted(1024, "open \"%s\"", path.Get());
               system(cmd.Get());
+              #elif defined OS_LINUX
+              OpenWithDefaultApp(path.Get());
               #endif
             }
           }

@@ -59,6 +59,12 @@
   #include "IPlugSWELLTimer.h"
 #endif
 
+#ifdef APP_API
+// Implemented by the standalone app (IPlugAPP_dialog.cpp): carries out the menu item
+// whose keyboard shortcut is the key pressed, returning true if there is one
+extern bool IPlugAPPHandleKeyboardShortcut(const iplug::IKeyPress& key);
+#endif
+
 using namespace iplug;
 using namespace igraphics;
 
@@ -2737,6 +2743,11 @@ void IGraphicsLinux::DispatchKeyEvent(XKeyEvent& event)
     }
     // IKeyPress holds one UTF-8 code point, while an IME can commit an entire phrase.
     IKeyPress key(character, offset == 0 ? KeysymToVK(symbol) : kVK_NONE, (event.state & ShiftMask) != 0, (event.state & ControlMask) != 0, (event.state & Mod1Mask) != 0);
+#ifdef APP_API
+    // Menu shortcuts take priority over the editor, as on Windows and macOS
+    if (event.type == KeyPress && offset == 0 && IPlugAPPHandleKeyboardShortcut(key))
+      return;
+#endif
     if (event.type == KeyPress)
       OnKeyDown(mCursorX, mCursorY, key);
     else

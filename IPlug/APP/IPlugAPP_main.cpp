@@ -538,6 +538,37 @@ int gStandaloneExitStatus = EXIT_SUCCESS;
 bool gStandaloneCloseRequested = false;
 
 static bool gNoIO = false;
+static WDL_String gScreenshotPath;
+
+#if !defined _DEBUG || defined NO_IGRAPHICS
+// Removes the debug menu items, which only work in debug builds with IGraphics,
+// along with any submenu that leaves empty (Save Screenshot remains)
+static void RemoveDebugMenuItems(HMENU menu)
+{
+  for (int i = GetMenuItemCount(menu) - 1; i >= 0; i--)
+  {
+    HMENU sm = GetSubMenu(menu, i);
+    if (!sm)
+      continue;
+
+    DeleteMenu(sm, ID_LIVE_EDIT, MF_BYCOMMAND);
+    DeleteMenu(sm, ID_SHOW_BOUNDS, MF_BYCOMMAND);
+    DeleteMenu(sm, ID_SHOW_DRAWN, MF_BYCOMMAND);
+    DeleteMenu(sm, ID_SHOW_FPS, MF_BYCOMMAND);
+
+    // remove any leading and trailing separators
+    while (GetMenuItemCount(sm) > 0 && GetMenuItemID(sm, 0) == 0 && !GetSubMenu(sm, 0))
+      DeleteMenu(sm, 0, MF_BYPOSITION);
+
+    int a = GetMenuItemCount(sm);
+    while (a > 0 && GetMenuItemID(sm, a-1) == 0 && !GetSubMenu(sm, a-1))
+      DeleteMenu(sm, --a, MF_BYPOSITION);
+
+    if (GetMenuItemCount(sm) == 0)
+      DeleteMenu(menu, i, MF_BYPOSITION);
+  }
+}
+#endif
 
 int main(int argc, char** argv)
 {
@@ -550,13 +581,20 @@ int main(int argc, char** argv)
   // Parse command line arguments
   for (int i = 1; i < argc; i++)
   {
-    if (strcmp(argv[i], "--no-io") == 0)
+    if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc)
+      gScreenshotPath.Set(argv[++i]);
+    else if (strcmp(argv[i], "--no-io") == 0)
       gNoIO = true;
   }
 
   IPlugAPPHost* pAppHost = IPlugAPPHost::Create();
 
-  if (gNoIO)
+  if (gScreenshotPath.GetLength() > 0)
+  {
+    pAppHost->SetScreenshotPath(gScreenshotPath.Get());
+    pAppHost->SetNoIO(true); // Implicit --no-io for screenshot mode
+  }
+  else if (gNoIO)
     pAppHost->SetNoIO(true);
 
   if (!pAppHost->Init())
@@ -568,6 +606,10 @@ int main(int argc, char** argv)
     fprintf(stderr, "Audio startup failed; check the standalone audio settings\n");
 
   HMENU menu = LoadMenu(NULL, MAKEINTRESOURCE(IDR_MENU1));
+#if !defined _DEBUG || defined NO_IGRAPHICS
+  if (menu)
+    RemoveDebugMenuItems(menu);
+#endif
   if (!CreateDialog(gHINSTANCE, MAKEINTRESOURCE(IDD_DIALOG_MAIN), NULL, IPlugAPPHost::MainDlgProc))
   {
     fprintf(stderr, "Could not create the standalone window\n");
