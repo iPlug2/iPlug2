@@ -12,13 +12,21 @@ include(${CMAKE_CURRENT_LIST_DIR}/IPlug.cmake)
 
 if(NOT TARGET iPlug2::AAX)
   # Define SDK path (allow override for out-of-source AAX SDK)
-  if(NOT DEFINED AAX_SDK_DIR)
-    set(AAX_SDK_DIR ${IPLUG_DEPS_DIR}/AAX_SDK)
+  # NOTE: this must not be called AAX_SDK_DIR. The AAX SDK's own CMakeLists.txt sets a cache
+  # variable of that name to its *build* directory (for find_package), which would replace
+  # the source path on the next configure and silently disable AAX.
+  if(NOT DEFINED IPLUG2_AAX_SDK_PATH)
+    if(DEFINED AAX_SDK_DIR AND EXISTS ${AAX_SDK_DIR}/Interfaces/AAX.h)
+      # Backwards compatibility: -DAAX_SDK_DIR=<sdk source dir> on the command line
+      set(IPLUG2_AAX_SDK_PATH ${AAX_SDK_DIR})
+    else()
+      set(IPLUG2_AAX_SDK_PATH ${IPLUG_DEPS_DIR}/AAX_SDK)
+    endif()
   endif()
 
   # Check if AAX SDK exists (must have CMakeLists.txt, not just placeholder directory)
-  if(NOT EXISTS ${AAX_SDK_DIR}/CMakeLists.txt)
-    message(STATUS "AAX SDK not found at ${AAX_SDK_DIR}. AAX targets will not be available.")
+  if(NOT EXISTS ${IPLUG2_AAX_SDK_PATH}/CMakeLists.txt)
+    message(STATUS "AAX SDK not found at ${IPLUG2_AAX_SDK_PATH}. AAX targets will not be available.")
     set(IPLUG2_AAX_SUPPORTED FALSE CACHE INTERNAL "AAX SDK available")
     # Create a dummy iPlug2::AAX target so projects can link to it without errors
     add_library(iPlug2::AAX INTERFACE IMPORTED)
@@ -56,7 +64,7 @@ if(NOT TARGET iPlug2::AAX)
       string(REPLACE "/MD" "/MT" CMAKE_CXX_FLAGS_RELWITHDEBINFO "${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
       string(REPLACE "/MD" "/MT" CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL}")
     endif()
-    add_subdirectory(${AAX_SDK_DIR} ${CMAKE_BINARY_DIR}/AAX_SDK EXCLUDE_FROM_ALL)
+    add_subdirectory(${IPLUG2_AAX_SDK_PATH} ${CMAKE_BINARY_DIR}/AAX_SDK EXCLUDE_FROM_ALL)
     # Restore original flags for any subsequent targets
     if(MSVC)
       set(CMAKE_CXX_FLAGS_RELEASE "${_saved_cxx_flags_release}")
@@ -79,9 +87,9 @@ if(NOT TARGET iPlug2::AAX)
 
   target_include_directories(iPlug2::AAX INTERFACE
     ${IPLUG_DIR}/AAX
-    ${AAX_SDK_DIR}/Interfaces
-    ${AAX_SDK_DIR}/Interfaces/ACF
-    ${AAX_SDK_DIR}/Libs/AAXLibrary/include
+    ${IPLUG2_AAX_SDK_PATH}/Interfaces
+    ${IPLUG2_AAX_SDK_PATH}/Interfaces/ACF
+    ${IPLUG2_AAX_SDK_PATH}/Libs/AAXLibrary/include
   )
 
   target_compile_definitions(iPlug2::AAX INTERFACE
@@ -98,11 +106,13 @@ if(NOT TARGET iPlug2::AAX)
     $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wno-pragma-pack>
   )
 
+  # NOTE: AAX_SDK::AAX_Export (the plug-in entry points) is an OBJECT library. CMake only links
+  # the object files of an OBJECT library into targets that link it directly, not transitively
+  # via this INTERFACE target, so it is linked per-plugin in iplug_configure_aax() below.
   if(WIN32)
-    # Windows: link against the static library and object library
+    # Windows: link against the static library
     target_link_libraries(iPlug2::AAX INTERFACE
       AAX_SDK::AAXLibrary
-      AAX_SDK::AAX_Export
     )
   elseif(APPLE)
     # macOS: Set Obj-C++ for iPlug2 AAX wrapper
@@ -110,7 +120,6 @@ if(NOT TARGET iPlug2::AAX)
 
     target_link_libraries(iPlug2::AAX INTERFACE
       AAX_SDK::AAXLibrary
-      AAX_SDK::AAX_Export
       "-framework Cocoa"
       "-framework CoreFoundation"
     )
@@ -122,6 +131,10 @@ endif()
 # Configuration function for AAX targets
 function(iplug_configure_aax target project_name)
   target_link_libraries(${target} PUBLIC iPlug2::AAX)
+
+  # Link the AAX entry points (ACFRegisterPlugin etc.) directly, so that the object file
+  # is actually part of the plug-in binary and the symbols get exported
+  target_link_libraries(${target} PRIVATE AAX_SDK::AAX_Export)
 
   if(WIN32)
     # Windows: AAX bundle structure is ProjectName.aaxplugin/Contents/x64/ProjectName.aaxplugin
@@ -162,7 +175,7 @@ function(iplug_configure_aax target project_name)
     endif()
 
     # Explorer folder icon (same as the Visual Studio projects)
-    iplug_add_bundle_icon(${target} "${CMAKE_BINARY_DIR}/out/${project_name}.aaxplugin" "${AAX_SDK_DIR}/Utilities/PlugIn.ico")
+    iplug_add_bundle_icon(${target} "${CMAKE_BINARY_DIR}/out/${project_name}.aaxplugin" "${IPLUG2_AAX_SDK_PATH}/Utilities/PlugIn.ico")
 
   elseif(APPLE)
     # macOS: AAX is a bundle with .aaxplugin extension
