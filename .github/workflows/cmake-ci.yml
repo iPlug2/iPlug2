@@ -271,6 +271,10 @@ jobs:
       - name: Build ARA Example
         run: cmake --build --preset macos-xcode --target IPlugARAExample-vst3-ara
 
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset macos-xcode --target IPlugFaustDSP-app
+
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -366,6 +370,10 @@ jobs:
 
       - name: Build ARA Example
         run: cmake --build --preset windows-vs2022 --target IPlugARAExample-vst3-ara
+
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset windows-vs2022 --target IPlugFaustDSP-app
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -769,6 +777,10 @@ jobs:
             cmake --build --preset windows-vs2022-arm64ec $TARGETS
           fi
 
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset windows-vs2022-arm64ec --target IPlugFaustDSP-app
+
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -1043,6 +1055,10 @@ jobs:
       - name: Build ARA Example
         run: cmake --build --preset linux-ninja --target IPlugARAExample-vst3-ara
 
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset linux-ninja --target IPlugFaustDSP-app
+
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -1137,6 +1153,10 @@ jobs:
             done
             cmake --build --preset linux-make $TARGETS -- -j$(nproc)
           fi
+
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset linux-make --target IPlugFaustDSP-app -- -j$(nproc)
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
