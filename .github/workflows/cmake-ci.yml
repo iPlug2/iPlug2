@@ -237,6 +237,18 @@ jobs:
             echo "${AAX_SDK_B64_1}${AAX_SDK_B64_2}${AAX_SDK_B64_3}${AAX_SDK_B64_4}${AAX_SDK_B64_5}${AAX_SDK_B64_6}${AAX_SDK_B64_7}" | base64 -d | tar -xJ -C Dependencies/IPlug/
           fi
 
+      # With libfaust, the IPlugFaustDSP example is built too (using the interpreter, since the faust executable isn't installed)
+      - name: Cache libfaust
+        id: cache-faust
+        uses: actions/cache@v4
+        with:
+          path: Dependencies/Build/faust
+          key: faust-${{ runner.os }}-${{ hashFiles('Dependencies/download-faust.sh') }}
+
+      - name: Download libfaust
+        if: steps.cache-faust.outputs.cache-hit != 'true'
+        run: ./Dependencies/download-faust.sh
+
       - name: Configure CMake
         run: cmake --preset macos-xcode -DIPLUG2_DISABLE_DEPRECATION_WARNINGS=ON -DIPLUG_DEPLOY_PLUGINS=OFF
 
@@ -258,6 +270,10 @@ jobs:
 
       - name: Build ARA Example
         run: cmake --build --preset macos-xcode --target IPlugARAExample-vst3-ara
+
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset macos-xcode --target IPlugFaustDSP-app
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -319,6 +335,19 @@ jobs:
             echo "${AAX_SDK_B64_1}${AAX_SDK_B64_2}${AAX_SDK_B64_3}${AAX_SDK_B64_4}${AAX_SDK_B64_5}${AAX_SDK_B64_6}${AAX_SDK_B64_7}" | base64 -d | tar -xJ -C Dependencies/IPlug/
           fi
 
+      # With libfaust and faust.exe, the IPlugFaustDSP example is built too (interpreter for Debug, compiled for Release)
+      - name: Cache libfaust
+        id: cache-faust
+        uses: actions/cache@v4
+        with:
+          path: Dependencies/Build/faust
+          key: faust-${{ runner.os }}-${{ hashFiles('Dependencies/download-faust.sh') }}
+
+      - name: Download libfaust
+        if: steps.cache-faust.outputs.cache-hit != 'true'
+        shell: bash
+        run: ./Dependencies/download-faust.sh
+
       - name: Configure CMake
         run: cmake --preset windows-vs2022 -DIPLUG2_DISABLE_DEPRECATION_WARNINGS=ON -DIPLUG_DEPLOY_PLUGINS=OFF
 
@@ -341,6 +370,10 @@ jobs:
 
       - name: Build ARA Example
         run: cmake --build --preset windows-vs2022 --target IPlugARAExample-vst3-ara
+
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset windows-vs2022 --target IPlugFaustDSP-app
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -713,6 +746,18 @@ jobs:
             echo "${AAX_SDK_B64_1}${AAX_SDK_B64_2}${AAX_SDK_B64_3}${AAX_SDK_B64_4}${AAX_SDK_B64_5}${AAX_SDK_B64_6}${AAX_SDK_B64_7}" | base64 -d | tar -xJ -C Dependencies/IPlug/
           fi
 
+      - name: Cache libfaust
+        id: cache-faust
+        uses: actions/cache@v4
+        with:
+          path: Dependencies/Build/faust
+          key: faust-${{ runner.os }}-${{ hashFiles('Dependencies/download-faust.sh') }}
+
+      - name: Download libfaust
+        if: steps.cache-faust.outputs.cache-hit != 'true'
+        shell: bash
+        run: ./Dependencies/download-faust.sh
+
       - name: Configure CMake
         run: cmake --preset windows-vs2022-arm64ec -DIPLUG2_DISABLE_DEPRECATION_WARNINGS=ON -DIPLUG_DEPLOY_PLUGINS=OFF
 
@@ -731,6 +776,10 @@ jobs:
             done
             cmake --build --preset windows-vs2022-arm64ec $TARGETS
           fi
+
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset windows-vs2022-arm64ec --target IPlugFaustDSP-app
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -972,6 +1021,19 @@ jobs:
           cd Dependencies/IPlug
           ./download-iplug-sdks.sh
 
+      # With libfaust and the faust executable, the IPlugFaustDSP example is built too (interpreter for Debug, compiled for Release).
+      # The faust executable is installed for the runner's architecture, so that is part of the cache key
+      - name: Cache libfaust
+        id: cache-faust
+        uses: actions/cache@v4
+        with:
+          path: Dependencies/Build/faust
+          key: faust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dependencies/download-faust.sh') }}
+
+      - name: Download libfaust
+        if: steps.cache-faust.outputs.cache-hit != 'true'
+        run: ./Dependencies/download-faust.sh
+
       - name: Configure CMake
         run: cmake --preset linux-ninja -DIPLUG2_DISABLE_DEPRECATION_WARNINGS=ON -DIPLUG_DEPLOY_PLUGINS=OFF
 
@@ -992,6 +1054,10 @@ jobs:
 
       - name: Build ARA Example
         run: cmake --build --preset linux-ninja --target IPlugARAExample-vst3-ara
+
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset linux-ninja --target IPlugFaustDSP-app
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -1057,6 +1123,19 @@ jobs:
           cd Dependencies/IPlug
           ./download-iplug-sdks.sh
 
+      # With libfaust and the faust executable, the IPlugFaustDSP example is built too (interpreter for Debug, compiled for Release).
+      # The faust executable is installed for the runner's architecture, so that is part of the cache key
+      - name: Cache libfaust
+        id: cache-faust
+        uses: actions/cache@v4
+        with:
+          path: Dependencies/Build/faust
+          key: faust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Dependencies/download-faust.sh') }}
+
+      - name: Download libfaust
+        if: steps.cache-faust.outputs.cache-hit != 'true'
+        run: ./Dependencies/download-faust.sh
+
       - name: Configure CMake
         run: cmake --preset linux-make -DIPLUG2_DISABLE_DEPRECATION_WARNINGS=ON -DIPLUG_DEPLOY_PLUGINS=OFF
 
@@ -1074,6 +1153,10 @@ jobs:
             done
             cmake --build --preset linux-make $TARGETS -- -j$(nproc)
           fi
+
+      # Fails if IPlugFaustDSP was skipped (Faust not found), which the build above doesn't notice
+      - name: Build Faust Example
+        run: cmake --build --preset linux-make --target IPlugFaustDSP-app -- -j$(nproc)
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
