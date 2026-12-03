@@ -2567,7 +2567,9 @@ enum class EAccessibleRole
   Tab,
   Meter,
   Image,
-  TextInput
+  TextInput,
+  Menu, // A pop-up menu or a sub-menu, the parent of MenuItem nodes
+  MenuItem
 };
 
 /** An action that can be performed on a control via assistive technology or keyboard navigation */
@@ -2577,7 +2579,7 @@ enum class EAccessibleAction
   Increment,
   Decrement,
   SetValue,
-  Focus
+  Focus // The focus is about to be moved to a node by assistive technology. A control that moves the focus itself can return true from IControl::OnAccessibleAction()
 };
 
 /** Used to describe a control (or a part of a control) to assistive technology. @see IControl::GetAccessibleNodes() */
@@ -2598,6 +2600,7 @@ struct IAccessibleNode
   bool selected = false; // For RadioButton/Tab
   bool disabled = false;
   bool focusable = false; // Can take keyboard focus
+  int parent = 0; // For nodes after the first: the index in the list of the node that this is a child of, which must come before it
 
   /** @return \c true if the role is one that the user can interact with */
   bool IsInteractive() const
@@ -2611,6 +2614,7 @@ struct IAccessibleNode
       case EAccessibleRole::RadioButton:
       case EAccessibleRole::Tab:
       case EAccessibleRole::TextInput:
+      case EAccessibleRole::MenuItem:
         return true;
       default:
         return false;
@@ -2621,7 +2625,7 @@ struct IAccessibleNode
   {
     return role == rhs.role && bounds == rhs.bounds && hasNumericValue == rhs.hasNumericValue
       && value == rhs.value && min == rhs.min && max == rhs.max && step == rhs.step
-      && toggled == rhs.toggled && expanded == rhs.expanded && selected == rhs.selected && disabled == rhs.disabled && focusable == rhs.focusable
+      && toggled == rhs.toggled && expanded == rhs.expanded && selected == rhs.selected && disabled == rhs.disabled && focusable == rhs.focusable && parent == rhs.parent
       && !strcmp(label.Get(), rhs.label.Get()) && !strcmp(valueText.Get(), rhs.valueText.Get())
       && !strcmp(description.Get(), rhs.description.Get());
   }

@@ -184,6 +184,11 @@ public:
   void CloseWindow();
 
 #ifdef OS_LINUX
+  /** Saves the editor's contents, as drawn on screen, to a PNG file
+   * @param path Where to write the PNG
+   * @return true on success */
+  bool SaveEditorScreenshot(const char* path);
+
   /** Resolves the editor's screen scale for the standalone window and exports it to IGraphicsLinux
    * via IPLUG2_SCREEN_SCALE. A value the user set in the environment before launch (e.g. 1.5) takes
    * priority over the monitor's integer scale factor (reported by SWELL in its HiDPI mode, or by
@@ -322,6 +327,10 @@ private:
     
   WDL_String mINIPath;
   WDL_String mScreenshotPath;
+#ifdef OS_LINUX
+  /** The editor's X11 window while it's open, 0 otherwise */
+  unsigned long mEditorXWindow = 0;
+#endif
 
   std::vector<uint32_t> mAudioInputDevIDs;
   std::vector<uint32_t> mAudioOutputDevIDs;

@@ -255,7 +255,9 @@ bool IPlugAPPHost::OpenWindow(HWND pParent)
       }
     }
   }
-  return mIPlug->OpenWindow(pX11Parent) != nullptr;
+  void* pEditorWindow = mIPlug->OpenWindow(pX11Parent);
+  mEditorXWindow = static_cast<unsigned long>(reinterpret_cast<uintptr_t>(pEditorWindow));
+  return pEditorWindow != nullptr;
 #else
   return mIPlug->OpenWindow(pParent) != nullptr;
 #endif
@@ -264,7 +266,51 @@ bool IPlugAPPHost::OpenWindow(HWND pParent)
 void IPlugAPPHost::CloseWindow()
 {
   mIPlug->CloseWindow();
+#ifdef OS_LINUX
+  mEditorXWindow = 0;
+#endif
 }
+
+#ifdef OS_LINUX
+bool IPlugAPPHost::SaveEditorScreenshot(const char* path)
+{
+  if (!path || !*path || !mEditorXWindow)
+    return false;
+
+  GdkDisplay* pDisplay = gdk_display_get_default();
+  if (!pDisplay || !GDK_IS_X11_DISPLAY(pDisplay))
+    return false;
+
+  // The editor is an X11 window of IGraphicsLinux's own, a child of the SWELL window.
+  // Reading it rather than the SWELL window leaves out the menu bar.
+  GdkWindow* pEditorWnd = gdk_x11_window_foreign_new_for_display(pDisplay, mEditorXWindow);
+  if (!pEditorWnd)
+    return false;
+
+  bool saved = false;
+  const int width = gdk_window_get_width(pEditorWnd);
+  const int height = gdk_window_get_height(pEditorWnd);
+
+  if (width > 0 && height > 0)
+  {
+    if (GdkPixbuf* pPixbuf = gdk_pixbuf_get_from_window(pEditorWnd, 0, 0, width, height))
+    {
+      GError* pError = nullptr;
+      saved = gdk_pixbuf_save(pPixbuf, path, "png", &pError, nullptr);
+      if (!saved)
+        fprintf(stderr, "Could not save the screenshot to %s: %s\n", path, pError ? pError->message : "unknown error");
+      if (pError)
+        g_error_free(pError);
+      g_object_unref(pPixbuf);
+    }
+    else
+      fprintf(stderr, "Could not read the editor window for the screenshot\n");
+  }
+
+  g_object_unref(pEditorWnd);
+  return saved;
+}
+#endif
 
 bool IPlugAPPHost::InitState()
 {

@@ -45,6 +45,6 @@ Status key: **ok** works as is (just check the label) · **fix** exposed but wro
 
 ## Internal / not applicable
 
-IPopupMenuControl, ITextEntryControl (contents not exposed: a known limitation), IBubbleControl, ICornerResizerControl, IFPSDisplayControl, IAboutBoxControl.
+IPopupMenuControl (exposed as a Menu of MenuItem nodes while it is open, with keyboard support: nothing to do), ITextEntryControl (contents not exposed: a known limitation), IBubbleControl, ICornerResizerControl, IFPSDisplayControl, IAboutBoxControl.
 
 IWebViewControl and IPlatformViewControl host native views that have their own platform accessibility, and the IGraphics layer doesn't describe them.
