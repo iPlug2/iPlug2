@@ -12,6 +12,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "TestEditorDelegate.h"
 #include "TestControls.h"
@@ -874,4 +875,86 @@ TEST_CASE("IContainerBase: removing a container does not leave children pointing
     pChild->SetDirty(false);
 
   f.mUI->RenderFrame();
+}
+
+TEST_CASE("IContainerBase: the default resize function splits the bounds horizontally", "[integration][controlstack][container][resize]")
+{
+  Fixture f;
+  auto* pContainer = new IContainerBase(IRECT(0, 0, 200, 100), [](IContainerBase* pParent, const IRECT&) {
+    pParent->AddChildControl(new ProbeControl(IRECT()));
+    pParent->AddChildControl(new ProbeControl(IRECT()));
+  });
+  f.mUI->AttachControl(pContainer);
+
+  REQUIRE(pContainer->GetChild(0)->GetRECT() == IRECT(0, 0, 100, 100));
+  REQUIRE(pContainer->GetChild(1)->GetRECT() == IRECT(100, 0, 200, 100));
+}
+
+TEST_CASE("IControlVStack: splits the bounds vertically", "[integration][controlstack][container][resize]")
+{
+  Fixture f;
+  auto* pStack = new IControlVStack(IRECT(0, 0, 100, 200), [](IContainerBase* pParent, const IRECT&) {
+    pParent->AddChildControl(new ProbeControl(IRECT()));
+    pParent->AddChildControl(new ProbeControl(IRECT()));
+  });
+  f.mUI->AttachControl(pStack);
+
+  REQUIRE(pStack->GetChild(0)->GetRECT() == IRECT(0, 0, 100, 100));
+  REQUIRE(pStack->GetChild(1)->GetRECT() == IRECT(0, 100, 100, 200));
+}
+
+namespace
+{
+IControlZStack* MakeZStack(int paramIdx)
+{
+  return new IControlZStack(IRECT(0, 0, 100, 100), paramIdx, [](IContainerBase* pParent, const IRECT&) {
+    for (int i = 0; i < 3; i++)
+      pParent->AddChildControl(new ProbeControl(IRECT()));
+  });
+}
+
+/** @return the index of the only visible child, -1 if none are visible or -2 if several are */
+int VisibleChild(IContainerBase* pContainer)
+{
+  int visibleIdx = -1;
+  pContainer->ForAllChildrenFunc([&visibleIdx](int childIdx, IControl* pChild) {
+    if (!pChild->IsHidden())
+      visibleIdx = visibleIdx == -1 ? childIdx : -2;
+  });
+  return visibleIdx;
+}
+} // namespace
+
+TEST_CASE("IControlZStack: shows the child selected by the parameter", "[integration][controlstack][container]")
+{
+  Fixture f;
+  f.mDlg.GetParam(kParamA)->InitEnum("A", 1, {"One", "Two", "Three"});
+  auto* pStack = MakeZStack(kParamA);
+  f.mUI->AttachControl(pStack);
+
+  // Correct as soon as it is attached, without waiting for the delegate to send a value
+  REQUIRE(VisibleChild(pStack) == 1);
+  REQUIRE(pStack->GetChild(0)->GetRECT() == IRECT(0, 0, 100, 100));
+  REQUIRE(pStack->GetChild(2)->GetRECT() == IRECT(0, 0, 100, 100));
+
+  f.mDlg.GetParam(kParamA)->Set(2);
+  f.mDlg.SendParameterValueFromDelegate(kParamA, f.mDlg.GetParam(kParamA)->GetNormalized(), true);
+  REQUIRE(VisibleChild(pStack) == 2);
+
+  pStack->Hide(true);
+  REQUIRE(VisibleChild(pStack) == -1);
+  pStack->Hide(false);
+  REQUIRE(VisibleChild(pStack) == 2);
+}
+
+TEST_CASE("IControlZStack: can be hidden before it is attached, and used without a parameter", "[integration][controlstack][container]")
+{
+  Fixture f;
+  auto* pStack = MakeZStack(GENERATE(static_cast<int>(kNoParameter), static_cast<int>(kParamA)));
+  pStack->Hide(true);
+  f.mUI->AttachControl(pStack);
+  REQUIRE(VisibleChild(pStack) == -1);
+
+  pStack->Hide(false);
+  REQUIRE(VisibleChild(pStack) == 0);
 }

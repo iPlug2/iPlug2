@@ -33,20 +33,11 @@ public:
   using TabAttachFunc = std::function<void(IVTabPage* pParent, const IRECT& bounds)>;
   static constexpr double kDefaultPadding = 10.0;
   
-  static void DefaultResizeFunc(IContainerBase* pTab, const IRECT& r) {
-    auto innerBounds = r.GetPadded(- pTab->As<IVTabPage>()->GetPadding());
-    const auto nChildren = pTab->NChildren();
-    if (nChildren == 1)
-    {
-      auto innerBounds = r.GetPadded(float(- pTab->As<IVTabPage>()->GetPadding()));
-      pTab->GetChild(0)->SetTargetAndDrawRECTs(innerBounds);
-    }
-    else
-    {
-      pTab->ForAllChildrenFunc([=](int idx, IControl* pControl){
-        pControl->SetTargetAndDrawRECTs(innerBounds.SubRectHorizontal(nChildren, idx));
-      });
-    }
+  /** Applies the page's padding, then lays out the children with IContainerBase::DefaultResizeFunc() */
+  static void DefaultResizeFunc(IContainerBase* pTab, const IRECT& r)
+  {
+    const float padding = static_cast<float>(pTab->As<IVTabPage>()->GetPadding());
+    IContainerBase::DefaultResizeFunc(pTab, r.GetPadded(-padding));
   }
 
   /** Constructor
@@ -111,7 +102,7 @@ using PageMap = std::vector<std::pair<const char*, IVTabPage*>>;
  * 
  * Laying out subcontrols on each page is done by passing a ResizeFunc lambda to the IVTabPage constructor, 
  * which is called when the page is attached to the IVTabbedPagesControl. The default implementation of this
- * function will resize the single child of the IVTabPage to fit the page bounds, but you can override this
+ * function will split the page bounds horizontally between the children of the IVTabPage (a single child fills the page), but you can override this
  * @ingroup IControls */
 class IVTabbedPagesControl : public IContainerBase, public IVectorBase
 {

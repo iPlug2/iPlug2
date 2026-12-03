@@ -664,18 +664,13 @@ public:
   using AttachFunc = std::function<void(IContainerBase* pContainer, const IRECT& bounds)>;
   using ResizeFunc = std::function<void(IContainerBase* pContainer, const IRECT& bounds)>;
   
-  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r) {
-    const auto nChildren = pParent->NChildren();
-    if (nChildren == 1)
-    {
-      pParent->GetChild(0)->SetTargetAndDrawRECTs(r);
-    }
-    else
-    {
-      pParent->ForAllChildrenFunc([=](int idx, IControl* pControl){
-        pControl->SetTargetAndDrawRECTs(r.SubRectHorizontal(nChildren, idx));
-      });
-    }
+  /** Splits the bounds horizontally between the children. A single child fills the bounds */
+  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r)
+  {
+    const int nChildren = pParent->NChildren();
+    pParent->ForAllChildrenFunc([&r, nChildren](int childIdx, IControl* pControl) {
+      pControl->SetTargetAndDrawRECTs(r.SubRectHorizontal(nChildren, childIdx));
+    });
   }
   
   IContainerBase(const IRECT& bounds, int paramIdx = kNoParameter, IActionFunction actionFunc = nullptr)
@@ -2411,68 +2406,77 @@ protected:
   static constexpr float mInset = 10.f;
 };
 
-/** A meta control that stacks IControls on top of each other and let's you swap between child controls based on the state of a parameter */
+/** A meta control that stacks IControls on top of each other and lets you swap between them based on the value of a parameter.
+ * Children are indexed in the order they are added, so the first child is shown when the parameter's integer value is 0, the second when it is 1, etc.
+ * If there is no linked parameter, the first child is shown.
+ * NOTE: the stack owns the hidden state of its direct children, so calling Hide() on one of them only lasts until the stack next updates.
+ * To hide something independently, put it inside a container that is a child of the stack */
 class IControlZStack : public IContainerBase
 {
 public:
-  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r) {
-    pParent->ForAllChildrenFunc([=](int idx, IControl* pControl){
+  /** Gives every child the full bounds of the stack */
+  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r)
+  {
+    pParent->ForAllChildrenFunc([&r](int, IControl* pControl) {
       pControl->SetTargetAndDrawRECTs(r);
     });
   }
   
-  IControlZStack(const IRECT& bounds, int paramIdx,
-                     IContainerBase::AttachFunc attachFunc,
-                     IContainerBase::ResizeFunc resizeFunc = DefaultResizeFunc)
+  IControlZStack(const IRECT& bounds, int paramIdx, AttachFunc attachFunc, ResizeFunc resizeFunc = DefaultResizeFunc)
   : IContainerBase(bounds, attachFunc, resizeFunc)
   {
     SetParamIdx(paramIdx);
   }
   
+  void OnAttached() override
+  {
+    IContainerBase::OnAttached();
+    UpdateVisibleChild();
+  }
+  
   void SetValueFromDelegate(double value, int valIdx = 0) override
   {
-    IControl::SetValueFromDelegate(value, valIdx);
-    ShowSubcontrol(GetParam()->Int());
+    IContainerBase::SetValueFromDelegate(value, valIdx);
+    UpdateVisibleChild();
   }
 
   void Hide(bool hide) override
   {
     IControl::Hide(hide);
-    ShowSubcontrol(GetParam()->Int());
+    UpdateVisibleChild();
   }
 
 private:
-  void ShowSubcontrol(int indexToShow)
+  void UpdateVisibleChild()
   {
-    auto parentIsHidden = IsHidden();
-    ForAllChildrenFunc([=](int index, IControl* pControl){
-      auto shouldHide = parentIsHidden ? true : index != indexToShow;
-      pControl->Hide(shouldHide);
+    // There are no children until the control is attached, and GetParam() can't be called before then
+    if (!NChildren())
+      return;
+    
+    const IParam* pParam = GetParam();
+    const int visibleIdx = pParam ? pParam->Int() : 0;
+    const bool stackHidden = IsHidden();
+    
+    ForAllChildrenFunc([visibleIdx, stackHidden](int childIdx, IControl* pControl) {
+      pControl->Hide(stackHidden || childIdx != visibleIdx);
     });
   }
 };
 
-/** A meta control that stacks IControls on top of each other and let's you swap between child controls based on the state of a parameter */
+/** A meta control that lays out its children from top to bottom, in equally sized slices. For a horizontal layout use IContainerBase, which does that by default */
 class IControlVStack : public IContainerBase
 {
 public:
-  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r) {
-    const auto nChildren = pParent->NChildren();
-    if (nChildren == 1)
-    {
-      pParent->GetChild(0)->SetTargetAndDrawRECTs(r);
-    }
-    else
-    {
-      pParent->ForAllChildrenFunc([=](int idx, IControl* pControl){
-        pControl->SetTargetAndDrawRECTs(r.SubRectVertical(nChildren, idx));
-      });
-    }
+  /** Splits the bounds vertically between the children */
+  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r)
+  {
+    const int nChildren = pParent->NChildren();
+    pParent->ForAllChildrenFunc([&r, nChildren](int childIdx, IControl* pControl) {
+      pControl->SetTargetAndDrawRECTs(r.SubRectVertical(nChildren, childIdx));
+    });
   }
   
-  IControlVStack(const IRECT& bounds,
-                     IContainerBase::AttachFunc attachFunc,
-                     IContainerBase::ResizeFunc resizeFunc = DefaultResizeFunc)
+  IControlVStack(const IRECT& bounds, AttachFunc attachFunc, ResizeFunc resizeFunc = DefaultResizeFunc)
   : IContainerBase(bounds, attachFunc, resizeFunc)
   {
   }
