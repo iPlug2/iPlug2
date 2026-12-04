@@ -24,6 +24,7 @@
   #if defined OS_WEB
 
   #include <emscripten.h>
+  #include <emscripten/bind.h>
   #include <vector>
   #include <algorithm>
 
@@ -46,6 +47,36 @@
   void StartMainLoopTimer()
   {
     emscripten_set_main_loop(iplug::igraphics::IGraphicsWeb::OnMainLoopTimer, 0, 1);
+  }
+
+  // Scale fixed-size UIs down so they fit in a width x height (CSS px) area,
+  // e.g. on a phone. Never scales above 1. Returns false if no IGraphics
+  // instance exists yet, so the caller can retry.
+  static bool ScaleUIToFit(int width, int height)
+  {
+    using namespace iplug::igraphics;
+
+    if (gGraphicsInstances.empty() || width <= 0 || height <= 0)
+      return false;
+
+    for (IGraphicsWeb* pGraphics : gGraphicsInstances)
+    {
+      const float scaleX = static_cast<float>(width) / static_cast<float>(pGraphics->Width());
+      const float scaleY = static_cast<float>(height) / static_cast<float>(pGraphics->Height());
+      const float scale = std::min(1.0f, std::min(scaleX, scaleY));
+
+      // The default minimum draw scale (0.5) is too large for a phone screen
+      if (scale < DEFAULT_MIN_DRAW_SCALE)
+        pGraphics->SetScaleConstraints(scale, DEFAULT_MAX_DRAW_SCALE);
+
+      pGraphics->Resize(pGraphics->Width(), pGraphics->Height(), scale, false);
+    }
+
+    return true;
+  }
+
+  EMSCRIPTEN_BINDINGS(IGraphicsWebScaleToFit) {
+    emscripten::function("ScaleUIToFit", &ScaleUIToFit);
   }
 
   #elif defined OS_WIN

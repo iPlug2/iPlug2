@@ -668,6 +668,28 @@ window.Module = window.Module || {
             if (rect.width > 0 && rect.height > 0) {
               mod.OnParentWindowResize(Math.round(rect.width), Math.round(rect.height));
             }
+          } else if (!HOST_RESIZE && mod.ScaleUIToFit) {
+            // Fixed-size UI: scale it down to fit the available space
+            // (e.g. on a phone). Never scales above 100%.
+            let pendingFit = null;
+            const fit = (width, height) => {
+              if (width <= 0 || height <= 0) return;
+              if (pendingFit) cancelAnimationFrame(pendingFit);
+              const tryFit = (attempts) => {
+                pendingFit = null;
+                // Returns false until the IGraphics instance exists
+                if (!mod.ScaleUIToFit(Math.floor(width), Math.floor(height)) && attempts > 0) {
+                  pendingFit = requestAnimationFrame(() => tryFit(attempts - 1));
+                }
+              };
+              tryFit(300);
+            };
+            this._resizeObserver = new ResizeObserver(entries => {
+              for (const entry of entries) {
+                fit(entry.contentRect.width, entry.contentRect.height);
+              }
+            });
+            this._resizeObserver.observe(this);
           }
 
         } catch (err) {
