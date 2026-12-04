@@ -588,6 +588,10 @@ window.Module = window.Module || {
         this._resizeObserver.disconnect();
         this._resizeObserver = null;
       }
+      if (this._cancelPendingFit) {
+        this._cancelPendingFit();
+        this._cancelPendingFit = null;
+      }
       if (this._controller) {
         this._controller.destroy();
         this._controller = null;
@@ -676,6 +680,10 @@ window.Module = window.Module || {
             // Fixed-size UI: scale it down to fit the available space
             // (e.g. on a phone). Never scales above 100%.
             let pendingFit = null;
+            this._cancelPendingFit = () => {
+              if (pendingFit) cancelAnimationFrame(pendingFit);
+              pendingFit = null;
+            };
             const fit = (width, height) => {
               if (width <= 0 || height <= 0) return;
               if (pendingFit) cancelAnimationFrame(pendingFit);
