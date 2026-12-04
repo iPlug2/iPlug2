@@ -664,6 +664,15 @@ public:
   using AttachFunc = std::function<void(IContainerBase* pContainer, const IRECT& bounds)>;
   using ResizeFunc = std::function<void(IContainerBase* pContainer, const IRECT& bounds)>;
   
+  /** Splits the bounds horizontally between the children. A single child fills the bounds */
+  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r)
+  {
+    const int nChildren = pParent->NChildren();
+    pParent->ForAllChildrenFunc([&r, nChildren](int childIdx, IControl* pControl) {
+      pControl->SetTargetAndDrawRECTs(r.SubRectHorizontal(nChildren, childIdx));
+    });
+  }
+  
   IContainerBase(const IRECT& bounds, int paramIdx = kNoParameter, IActionFunction actionFunc = nullptr)
   : IControl(bounds, paramIdx, actionFunc)
   {}
@@ -676,7 +685,7 @@ public:
   : IControl(bounds, actionFunc)
   {}
   
-  IContainerBase(const IRECT& bounds, AttachFunc attachFunc, ResizeFunc resizeFunc)
+  IContainerBase(const IRECT& bounds, AttachFunc attachFunc, ResizeFunc resizeFunc = DefaultResizeFunc)
   : IControl(bounds)
   , mAttachFunc(attachFunc)
   , mResizeFunc(resizeFunc)
@@ -2395,6 +2404,82 @@ protected:
   IText mWidthText = DEFAULT_TEXT;
   IText mHeightText = DEFAULT_TEXT.WithAngle(270.f);
   static constexpr float mInset = 10.f;
+};
+
+/** A meta control that stacks IControls on top of each other and lets you swap between them based on the value of a parameter.
+ * Children are indexed in the order they are added, so the first child is shown when the parameter's integer value is 0, the second when it is 1, etc.
+ * If there is no linked parameter, the first child is shown.
+ * NOTE: the stack owns the hidden state of its direct children, so calling Hide() on one of them only lasts until the stack next updates.
+ * To hide something independently, put it inside a container that is a child of the stack */
+class IControlZStack : public IContainerBase
+{
+public:
+  /** Gives every child the full bounds of the stack */
+  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r)
+  {
+    pParent->ForAllChildrenFunc([&r](int, IControl* pControl) {
+      pControl->SetTargetAndDrawRECTs(r);
+    });
+  }
+  
+  IControlZStack(const IRECT& bounds, int paramIdx, AttachFunc attachFunc, ResizeFunc resizeFunc = DefaultResizeFunc)
+  : IContainerBase(bounds, attachFunc, resizeFunc)
+  {
+    SetParamIdx(paramIdx);
+  }
+  
+  void OnAttached() override
+  {
+    IContainerBase::OnAttached();
+    UpdateVisibleChild();
+  }
+  
+  void SetValueFromDelegate(double value, int valIdx = 0) override
+  {
+    IContainerBase::SetValueFromDelegate(value, valIdx);
+    UpdateVisibleChild();
+  }
+
+  void Hide(bool hide) override
+  {
+    IControl::Hide(hide);
+    UpdateVisibleChild();
+  }
+
+private:
+  void UpdateVisibleChild()
+  {
+    // There are no children until the control is attached, and GetParam() can't be called before then
+    if (!NChildren())
+      return;
+    
+    const IParam* pParam = GetParam();
+    const int visibleIdx = pParam ? pParam->Int() : 0;
+    const bool stackHidden = IsHidden();
+    
+    ForAllChildrenFunc([visibleIdx, stackHidden](int childIdx, IControl* pControl) {
+      pControl->Hide(stackHidden || childIdx != visibleIdx);
+    });
+  }
+};
+
+/** A meta control that lays out its children from top to bottom, in equally sized slices. For a horizontal layout use IContainerBase, which does that by default */
+class IControlVStack : public IContainerBase
+{
+public:
+  /** Splits the bounds vertically between the children */
+  static void DefaultResizeFunc(IContainerBase* pParent, const IRECT& r)
+  {
+    const int nChildren = pParent->NChildren();
+    pParent->ForAllChildrenFunc([&r, nChildren](int childIdx, IControl* pControl) {
+      pControl->SetTargetAndDrawRECTs(r.SubRectVertical(nChildren, childIdx));
+    });
+  }
+  
+  IControlVStack(const IRECT& bounds, AttachFunc attachFunc, ResizeFunc resizeFunc = DefaultResizeFunc)
+  : IContainerBase(bounds, attachFunc, resizeFunc)
+  {
+  }
 };
 
 END_IGRAPHICS_NAMESPACE

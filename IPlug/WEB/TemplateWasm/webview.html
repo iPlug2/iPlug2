@@ -19,6 +19,9 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
 
+    /* 100dvh (with a 100vh fallback) is the visible viewport. On mobile
+       Safari 100vh includes the area behind the browser toolbar, which hid
+       the host controls bar at the bottom of the page. */
     #iplugWasmHost {
       --plug-width: PLUG_WIDTH_PLACEHOLDERpx;
       --plug-height: PLUG_HEIGHT_PLACEHOLDERpx;
@@ -27,6 +30,7 @@
       left: 50%;
       width: min(var(--plug-width), 100vw);
       height: min(calc(var(--plug-height) + var(--iplug-controls-height, 40px)), 100vh);
+      height: min(calc(var(--plug-height) + var(--iplug-controls-height, 40px)), 100dvh);
       transform: translateX(-50%);
       overflow: hidden;
       background: transparent;
@@ -37,6 +41,7 @@
       left: 0;
       width: 100vw;
       height: 100vh;
+      height: 100dvh;
       transform: none;
     }
 
@@ -45,6 +50,7 @@
       left: 0;
       width: 100vw;
       height: 100vh;
+      height: 100dvh;
       transform: none;
     }
 
@@ -53,6 +59,7 @@
       left: 0;
       width: 100vw;
       height: 100vh;
+      height: 100dvh;
       transform: none;
     }
 

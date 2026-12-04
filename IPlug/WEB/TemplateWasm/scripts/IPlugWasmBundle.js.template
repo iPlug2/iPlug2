@@ -205,7 +205,7 @@ window.Module = window.Module || {
           {
             numberOfInputs: this.numInputChannels > 0 ? 1 : 0,
             numberOfOutputs: 1,
-            outputChannelCount: [this.numOutputChannels],
+            outputChannelCount: [Math.max(1, this.numOutputChannels)], // Web Audio needs >= 1 channel (e.g. MIDI effects)
             processorOptions: {
               numInputChannels: this.numInputChannels,
               numOutputChannels: this.numOutputChannels,
@@ -584,6 +584,14 @@ window.Module = window.Module || {
     }
 
     disconnectedCallback() {
+      if (this._resizeObserver) {
+        this._resizeObserver.disconnect();
+        this._resizeObserver = null;
+      }
+      if (this._cancelPendingFit) {
+        this._cancelPendingFit();
+        this._cancelPendingFit = null;
+      }
       if (this._controller) {
         this._controller.destroy();
         this._controller = null;
@@ -668,6 +676,32 @@ window.Module = window.Module || {
             if (rect.width > 0 && rect.height > 0) {
               mod.OnParentWindowResize(Math.round(rect.width), Math.round(rect.height));
             }
+          } else if (!HOST_RESIZE && mod.ScaleUIToFit) {
+            // Fixed-size UI: scale it down to fit the available space
+            // (e.g. on a phone). Never scales above 100%.
+            let pendingFit = null;
+            this._cancelPendingFit = () => {
+              if (pendingFit) cancelAnimationFrame(pendingFit);
+              pendingFit = null;
+            };
+            const fit = (width, height) => {
+              if (width <= 0 || height <= 0) return;
+              if (pendingFit) cancelAnimationFrame(pendingFit);
+              const tryFit = (attempts) => {
+                pendingFit = null;
+                // Returns false until the IGraphics instance exists
+                if (!mod.ScaleUIToFit(Math.floor(width), Math.floor(height)) && attempts > 0) {
+                  pendingFit = requestAnimationFrame(() => tryFit(attempts - 1));
+                }
+              };
+              tryFit(300);
+            };
+            this._resizeObserver = new ResizeObserver(entries => {
+              for (const entry of entries) {
+                fit(entry.contentRect.width, entry.contentRect.height);
+              }
+            });
+            this._resizeObserver.observe(this);
           }
 
         } catch (err) {
