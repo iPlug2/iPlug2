@@ -131,7 +131,7 @@ function(iplug_bundle_web_resources project_name resource_dir output_dir)
         --use-preload-plugins
         --preload "${resource_dir}/img/@/resources/img/"
         --use-preload-cache
-        --indexedDB-name="/${project_name}_pkg"
+        --indexedDB-name=/${project_name}_pkg
         --exclude "*DS_Store"
         --exclude "*@2x.png"
         --exclude "*.svg"
@@ -154,7 +154,7 @@ function(iplug_bundle_web_resources project_name resource_dir output_dir)
         --use-preload-plugins
         --preload "${output_dir}/2x@/resources/img/"
         --use-preload-cache
-        --indexedDB-name="/${project_name}_pkg"
+        --indexedDB-name=/${project_name}_pkg
         --exclude "*DS_Store"
         --js-output=imgs@2x.js
       COMMAND ${CMAKE_COMMAND} -E remove_directory "${output_dir}/2x"

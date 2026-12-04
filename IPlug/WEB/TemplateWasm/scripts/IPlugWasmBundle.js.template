@@ -205,7 +205,7 @@ window.Module = window.Module || {
           {
             numberOfInputs: this.numInputChannels > 0 ? 1 : 0,
             numberOfOutputs: 1,
-            outputChannelCount: [this.numOutputChannels],
+            outputChannelCount: [Math.max(1, this.numOutputChannels)], // Web Audio needs >= 1 channel (e.g. MIDI effects)
             processorOptions: {
               numInputChannels: this.numInputChannels,
               numOutputChannels: this.numOutputChannels,
