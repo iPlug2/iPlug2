@@ -855,7 +855,7 @@ static EM_BOOL uievent_callback(int eventType, const EmscriptenUiEvent* pEvent, 
   {
     // Inside a web component (Wasm template) the component sizes the UI
     // from its own ResizeObserver: OnParentWindowResize for host-resizable
-    // plugins, Module.ScaleUIToFit for fixed-size ones. Resizing to the
+    // plugins (HOST_RESIZE), Module.ScaleUIToFit for fixed-size ones. Resizing to the
     // window here would overwrite a fixed-size UI's design dimensions.
     if (pGraphics->IsInShadowDOM())
       return false;
