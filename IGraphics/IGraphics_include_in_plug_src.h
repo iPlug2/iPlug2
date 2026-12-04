@@ -65,10 +65,12 @@
       const float scaleY = static_cast<float>(height) / static_cast<float>(pGraphics->Height());
       const float scale = std::min(1.0f, std::min(scaleX, scaleY));
 
-      // The default minimum draw scale (0.5) is too large for a phone screen
-      if (scale < DEFAULT_MIN_DRAW_SCALE)
-        pGraphics->SetScaleConstraints(scale, DEFAULT_MAX_DRAW_SCALE);
+      // The default minimum draw scale (0.5) is too large for a phone screen.
+      // The lowered minimum is left in place; it only widens the allowed range.
+      if (scale < static_cast<float>(DEFAULT_MIN_DRAW_SCALE))
+        pGraphics->SetScaleConstraints(scale, static_cast<float>(DEFAULT_MAX_DRAW_SCALE));
 
+      // Resize() returns early if neither the size nor the scale changed
       pGraphics->Resize(pGraphics->Width(), pGraphics->Height(), scale, false);
     }
 

@@ -584,6 +584,10 @@ window.Module = window.Module || {
     }
 
     disconnectedCallback() {
+      if (this._resizeObserver) {
+        this._resizeObserver.disconnect();
+        this._resizeObserver = null;
+      }
       if (this._controller) {
         this._controller.destroy();
         this._controller = null;
