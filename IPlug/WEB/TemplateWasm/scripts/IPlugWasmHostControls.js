@@ -317,18 +317,22 @@
       if (this.options.startAudioOnFirstInteraction === false) return;
 
       const events = ['pointerdown', 'keydown'];
+      const ignoredKeys = ['Escape', 'Tab', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock'];
+      const remove = () => events.forEach((type) => document.removeEventListener(type, onInteraction, true));
       const onInteraction = (e) => {
-        if (this.audioStarted) {
+        if (this.audioHasStarted) {
           remove();
           return;
         }
-        if (e.type === 'keydown' && (e.key === 'Escape' || e.repeat)) return;
+        // only the primary mouse button, and no modifiers, navigation or browser shortcuts
+        if (e.type === 'pointerdown' && e.button !== 0) return;
+        if (e.type === 'keydown' && (e.repeat || e.ctrlKey || e.metaKey || e.altKey || ignoredKeys.includes(e.key))) return;
         // the power button starts audio itself, and it's disabled until the plug-in has loaded
+        // and while audio is starting. The listener stays until audio has started, so a failed
+        // start can be retried with the next gesture.
         if (this.startBtn.disabled || this.startBtn.contains(e.target)) return;
-        remove();
         this.toggleAudio();
       };
-      const remove = () => events.forEach((type) => document.removeEventListener(type, onInteraction, true));
       events.forEach((type) => document.addEventListener(type, onInteraction, true));
     }
 
@@ -613,6 +617,7 @@
       controller.startAudio();
 
       this.audioStarted = true;
+      this.audioHasStarted = true; // ends bindFirstInteractionAudioStart()
       this.startBtn.classList.add('on');
       this.startBtn.title = 'Stop Audio';
       this.startBtn.setAttribute('aria-label', 'Stop Audio');
