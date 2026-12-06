@@ -353,10 +353,12 @@ void IPlugVST3::SendParameterValueFromUI(int paramIdx, double normalisedValue)
 void IPlugVST3::SetLatency(int latency)
 {
   // N.B. set the latency even if the handler is not yet set
-  
+  const bool changed = (latency != GetLatency());
+
   IPlugProcessor::SetLatency(latency);
 
-  if (componentHandler)
+  // Only notify on an actual change; some hosts (e.g. Renoise) livelock on a restart during setProcessing()
+  if (changed && componentHandler)
   {
     FUnknownPtr<IComponentHandler> handler(componentHandler);
 
