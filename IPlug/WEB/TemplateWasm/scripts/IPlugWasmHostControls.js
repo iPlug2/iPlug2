@@ -233,6 +233,7 @@
       this.bindDom();
       this.applyPreferences();
       this.bindEvents();
+      this.bindFirstInteractionAudioStart();
       this.initMidi();
       this.setReady(Boolean(options.ready));
       this.setStatus(options.initialStatus || '');
@@ -305,6 +306,30 @@
       this.midiInLed = document.getElementById('midiInLed');
       this.midiOutLed = document.getElementById('midiOutLed');
       this.liveEditBtn = document.getElementById('liveEditBtn');
+    }
+
+    /**
+     * Browsers only let audio start from a user gesture, so until audio has been started once,
+     * the first click, tap or key press anywhere on the page (the plug-in UI included) starts it,
+     * as the power button does. Pass startAudioOnFirstInteraction: false to require the button.
+     */
+    bindFirstInteractionAudioStart() {
+      if (this.options.startAudioOnFirstInteraction === false) return;
+
+      const events = ['pointerdown', 'keydown'];
+      const onInteraction = (e) => {
+        if (this.audioStarted) {
+          remove();
+          return;
+        }
+        if (e.type === 'keydown' && (e.key === 'Escape' || e.repeat)) return;
+        // the power button starts audio itself, and it's disabled until the plug-in has loaded
+        if (this.startBtn.disabled || this.startBtn.contains(e.target)) return;
+        remove();
+        this.toggleAudio();
+      };
+      const remove = () => events.forEach((type) => document.removeEventListener(type, onInteraction, true));
+      events.forEach((type) => document.addEventListener(type, onInteraction, true));
     }
 
     bindEvents() {
