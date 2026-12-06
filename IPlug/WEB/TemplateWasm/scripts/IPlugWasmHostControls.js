@@ -332,12 +332,14 @@
         if (e.type === 'keydown') {
           if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || ignoredKeys.includes(e.key)) return;
           // typing in a text field, or tabbing through the host controls' own settings, doesn't start audio
-          if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+          if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]')) return;
           if (this.controls && this.controls.contains(e.target)) return;
         }
         // the power button starts audio itself. It's disabled until the plug-in has loaded and while
         // audio is starting (toggleAudio, startAudioFromGesture), so those gestures are ignored.
         if (this.startBtn.disabled || this.startBtn.contains(e.target)) return;
+        // e.g. a touch drag that the browser didn't count as an activation: wait for the next gesture
+        if (navigator.userActivation && !navigator.userActivation.isActive) return;
         remove();
         this.startAudioFromGesture();
       };
