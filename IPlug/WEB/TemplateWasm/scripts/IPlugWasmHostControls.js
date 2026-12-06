@@ -309,31 +309,50 @@
     }
 
     /**
-     * Browsers only let audio start from a user gesture, so until audio has been started once,
-     * the first click, tap or key press anywhere on the page (the plug-in UI included) starts it,
-     * as the power button does. Pass startAudioOnFirstInteraction: false to require the button.
+     * Browsers only let audio start from a user gesture, so until audio has been started, the
+     * first click, tap or key press anywhere on the page (the plug-in UI included) starts it, as
+     * the power button does. It's tried once: if it fails, the status says so and the power button
+     * remains the way to start audio. Pass startAudioOnFirstInteraction: false to require the button.
      */
     bindFirstInteractionAudioStart() {
       if (this.options.startAudioOnFirstInteraction === false) return;
 
-      const events = ['pointerdown', 'keydown'];
+      // the events that count as a user activation: pointerdown for a mouse, pointerup for touch
+      // and pen (as in Safari on iOS), and key presses other than Escape and modifiers
+      const events = ['pointerdown', 'pointerup', 'keydown'];
       const ignoredKeys = ['Escape', 'Tab', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock'];
       const remove = () => events.forEach((type) => document.removeEventListener(type, onInteraction, true));
       const onInteraction = (e) => {
-        if (this.audioHasStarted) {
+        if (this.audioStarted) {
           remove();
           return;
         }
-        // only the primary mouse button, and no modifiers, navigation or browser shortcuts
-        if (e.type === 'pointerdown' && e.button !== 0) return;
-        if (e.type === 'keydown' && (e.repeat || e.ctrlKey || e.metaKey || e.altKey || ignoredKeys.includes(e.key))) return;
+        if (e.type === 'pointerdown' && (e.pointerType !== 'mouse' || e.button !== 0)) return;
+        if (e.type === 'pointerup' && (e.pointerType === 'mouse' || !e.isPrimary)) return;
+        if (e.type === 'keydown') {
+          if (e.repeat || e.ctrlKey || e.metaKey || e.altKey || ignoredKeys.includes(e.key)) return;
+          // typing or tabbing through the host controls' own settings doesn't start audio
+          if (this.controls && this.controls.contains(e.target)) return;
+        }
         // the power button starts audio itself, and it's disabled until the plug-in has loaded
-        // and while audio is starting. The listener stays until audio has started, so a failed
-        // start can be retried with the next gesture.
         if (this.startBtn.disabled || this.startBtn.contains(e.target)) return;
-        this.toggleAudio();
+        remove();
+        this.startAudioFromGesture();
       };
       events.forEach((type) => document.addEventListener(type, onInteraction, true));
+    }
+
+    /** Like toggleAudio(), but a failure only sets the status, because the user didn't press the button */
+    async startAudioFromGesture() {
+      this.startBtn.disabled = true;
+      try {
+        await this.startAudio();
+      } catch (err) {
+        console.error('Failed to start audio:', err);
+        this.setStatus('Audio start failed: press the power button to try again');
+      } finally {
+        this.startBtn.disabled = false;
+      }
     }
 
     bindEvents() {
@@ -617,7 +636,6 @@
       controller.startAudio();
 
       this.audioStarted = true;
-      this.audioHasStarted = true; // ends bindFirstInteractionAudioStart()
       this.startBtn.classList.add('on');
       this.startBtn.title = 'Stop Audio';
       this.startBtn.setAttribute('aria-label', 'Stop Audio');
