@@ -615,7 +615,9 @@ window.Module = window.Module || {
 
       mod.setStatus = (text) => {
         if (text) {
-          text = text.replace(/\((\d+)\/(\d+)\)/, (m, loaded, total) => `(${formatBytes(+loaded)} / ${formatBytes(+total)})`);
+          if (text.startsWith('Downloading')) {
+            text = text.replace(/\((\d+)\/(\d+)\)/, (m, loaded, total) => `(${formatBytes(+loaded)} / ${formatBytes(+total)})`);
+          }
           loadingText.textContent = text;
         }
       };
