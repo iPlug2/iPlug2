@@ -35,6 +35,10 @@ public:
   void SendSysexMsgFromUI(const ISysEx& msg) override;
   void SendArbitraryMsgFromUI(int msgTag, int ctrlTag = kNoTag, int dataSize = 0, const void* pData = nullptr) override;
 
+  /** The DSP runs separately from the UI, so this sends it the value of every parameter,
+   *  for example after the UI has restored a preset with RestorePreset() */
+  void DirtyParametersFromUI() override;
+
   /** Plug-ins that override OnIdle() must call the base class! */
   virtual void OnIdle() override { SendDSPIdleTick(); }
 private:
