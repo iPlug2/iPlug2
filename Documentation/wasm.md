@@ -335,15 +335,16 @@ cmake --build --preset web --target IPlugEffect-wclap-dist
 
 | `UI` | Bundle | Where the editor is |
 |------|--------|---------------------|
-| `IGRAPHICS` | `module.wasm`, `ui/` | In the page: `ui/` has the Wasm UI module that the `WASM_UI` format builds, with its `<iplug-name>` element and resources. `module.wasm` is built without an editor, as the DSP module of a Wasm build is |
+| `IGRAPHICS` | `module.wasm`, `ui/` | In the page: `ui/` has the Wasm UI module that the `WASM_UI` format builds, with its `<iplug-name>` element and resources. `module.wasm` is built without an editor, as the DSP module of a Wasm build is. The UI module is another instance of the plug-in: it is sent the plug-in's state (what `SerializeState()` writes) when it opens and when the host restores state, and takes it with `UnserializeState()`, as the controller of a distributed VST3 does |
 | `WEBVIEW` | `module.wasm`, `web/` | In `module.wasm`: the plug-in's `WebViewEditorDelegate`. `web/` has the plug-in's own `WEB_RESOURCES`. The build adds a script to each page (`IPlugWclapBridge.js`) that provides `IPlugSendMsg()` and runs the JavaScript that the plug-in evaluates |
 | `NONE` | `module.wasm` | - |
 
-The plug-in and its page exchange binary messages through the host, with CLAP's draft webview extension (`clap.webview/3`). They are what the Wasm build's DSP and UI exchange (see [Message Protocol](#message-protocol)), and are defined in `IPlug/CLAP/IPlugWCLAPProtocol.h` and `IPlug/WEB/TemplateWCLAP/scripts/IPlugWclapProtocol.js`.
+The plug-in and its page exchange binary messages through the host, with CLAP's draft webview extension (`clap.webview/3`). They are what the Wasm build's DSP and UI exchange (see [Message Protocol](#message-protocol)), with one more for the plug-in's state, and are defined in `IPlug/CLAP/IPlugWCLAPProtocol.h` and `IPlug/WEB/TemplateWCLAP/scripts/IPlugWclapProtocol.js`.
 
 ### Limitations
 
-- A standalone module has no files, threads, sockets or timers, and a C++ exception aborts it. `LocateResource()` finds nothing, so a plug-in can't load its resources in its DSP. The build fails at link time, or the check that follows it does, if the module needs more than WASI.
+- A standalone module has no files, threads, sockets or timers. `LocateResource()` finds nothing, so a plug-in can't load its resources in its DSP. The build fails at link time, or the check that follows it does, if the module needs more than WASI.
+- A C++ exception can't be caught: it aborts the module, and every instance of the plug-in with it. The messages that iPlug2 handles are checked before they are read. A plug-in that overrides `OnMessageFromWebView()` for messages of its own has to check them itself: with nlohmann::json, look for a field (`contains()`, `is_number()`) before reading it (`json["x"]`, `get<T>()`).
 - The plug-in has no timer: its UI ticks it. So `OnIdle()` runs, and what the plug-in queues for its UI is sent (`ISender` data, MIDI from the processor), only while a UI is open.
 - `sample` is `double`, as in a native CLAP. (The other web formats define `SAMPLE_TYPE_FLOAT`.)
 - With a WebView UI: `LoadHTML()` is not supported, `LoadFile()` and `LoadURL()` choose the page when the plug-in is created and can't navigate later, and the completion handler of `EvaluateJavaScript()` gets an empty string.

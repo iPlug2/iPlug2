@@ -129,6 +129,11 @@ class IPlugWclapController {
         this.emit('sysexMsg', { data: msg.data });
         this._withBytes(msg.data, (ptr, size) => ui.SSMFD(size, ptr));
         break;
+      case Msg.STATE:
+        // The UI module is another instance of the plug-in: this is the state of the one that processes
+        this.emit('state', { data: msg.data });
+        this._withBytes(msg.data, (ptr, size) => ui.SetStateFromDSP(size, ptr));
+        break;
     }
   }
 

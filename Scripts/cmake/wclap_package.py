@@ -65,7 +65,11 @@ def read_manifest(path):
 
 
 def inject_script(html, page, script):
-    """Adds a <script> for a file of the bundle to a page of the bundle"""
+    """Adds a <script> for a file of the bundle to a page of the bundle.
+
+    The page is not parsed: the tag goes after the first thing that looks like the start of its
+    head, which a comment or a script that has "<head>" in it, ahead of the real one, would be.
+    """
     src = posixpath.relpath(script, posixpath.dirname(page))
     tag = f'<script src="{src}"></script>'.encode()
 
@@ -102,6 +106,10 @@ def read_entry(name, sources, script):
 
 def sync_bundle(bundle, files):
     """Makes the bundle folder hold exactly these files, touching only what changed"""
+    # Whatever else is in the folder is deleted, so it has to be one that can only be a bundle
+    if not os.path.basename(os.path.normpath(bundle)).endswith('.wclap'):
+        fail(f'the bundle folder must be named <name>.wclap, not "{bundle}"')
+
     os.makedirs(bundle, exist_ok=True)
 
     for root, dirs, names in os.walk(bundle, topdown=False):

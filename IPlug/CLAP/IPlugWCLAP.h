@@ -29,8 +29,14 @@ BEGIN_IPLUG_NAMESPACE
  * extension (see IPlugWCLAPProtocol.h). The page ticks the plug-in, in place of an idle timer.
  *
  * A plug-in with an IGraphics UI is built in two halves, like IPlugWasmDSP and IPlugWasmUI: this
- * class is the DSP half, and the page loads the IPlugWasmUI module. A plug-in with a
- * WebViewEditorDelegate is one module: the delegate's web view is the host's.
+ * class is the DSP half, and the page loads the IPlugWasmUI module. That is another instance of the
+ * plug-in, so as well as its parameters it is sent the plug-in's state (what SerializeState() writes)
+ * when it opens and when the host restores state, as the controller of a distributed VST3 is.
+ * A plug-in with a WebViewEditorDelegate is one module: the delegate's web view is the host's.
+ *
+ * Threads: everything here that talks to the UI runs on the main thread. A host calls the webview
+ * extension only on its main thread, which is where the UI's ticks run OnTimer(), and the audio
+ * thread only puts what it has for the UI in the queues that OnTimer() empties.
  *
  * @ingroup APIClasses */
 class IPlugWCLAP : public IPlugCLAP
@@ -61,6 +67,11 @@ protected:
   bool activate(double sampleRate, uint32_t minFrameCount, uint32_t maxFrameCount) noexcept override;
   const void* extension(const char* id) noexcept override;
 
+#if !defined WEBVIEW_EDITOR_DELEGATE
+  // clap_plugin_state
+  bool stateLoad(const clap_istream* pStream) noexcept override;
+#endif
+
   // clap_plugin_gui - only for a web view
   bool guiIsApiSupported(const char* api, bool isFloating) noexcept override;
   bool guiGetPreferredApi(const char** pApi, bool* pIsFloating) noexcept override;
@@ -87,6 +98,11 @@ private:
   /** Called when the UI's page has loaded, and can take messages */
   void OnUIReady();
 
+#if !defined WEBVIEW_EDITOR_DELEGATE
+  /** Sends the plug-in's state to the UI module, which is another instance of the plug-in */
+  void SendStateToUI();
+#endif
+
   /** Sends a message to the UI, if it is there
    * @param type The EWCLAPMsg
    * @param pHeader The fixed part of the message, already packed
@@ -97,7 +113,7 @@ private:
 
   const WCLAPHostWebView* mHostWebView = nullptr;
   WDL_String mUIPage; // a path within the bundle, or a URL
-  WDL_TypedBuf<uint8_t> mMsgBuf;
+  WDL_TypedBuf<uint8_t> mMsgBuf; // main thread only, as SendToUI() is
   bool mUIReady = false;
 };
 

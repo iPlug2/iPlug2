@@ -58,11 +58,15 @@ bool IsValidMessageFromWebView(const nlohmann::json& json, int nParams)
     return it != json.end() && isType(*it);
   };
   auto number = [](const nlohmann::json& j) { return j.is_number(); };
+  auto integer = [](const nlohmann::json& j) { return j.is_number_integer(); };
   auto string = [](const nlohmann::json& j) { return j.is_string(); };
   auto boolean = [](const nlohmann::json& j) { return j.is_boolean(); };
-  auto param = [nParams](const nlohmann::json& j) {
-    return j.is_number_integer() && j.get<int64_t>() >= 0 && j.get<int64_t>() < nParams;
+  auto inRange = [](const nlohmann::json& j, int64_t lo, int64_t hi) {
+    return j.is_number_integer() && j.get<int64_t>() >= lo && j.get<int64_t>() <= hi;
   };
+  auto param = [&](const nlohmann::json& j) { return inRange(j, 0, nParams - 1); };
+  auto statusByte = [&](const nlohmann::json& j) { return inRange(j, 0x80, 0xFF); };
+  auto dataByte = [&](const nlohmann::json& j) { return inRange(j, 0, 0x7F); };
 
   if (!has("msg", string))
     return false;
@@ -75,7 +79,7 @@ bool IsValidMessageFromWebView(const nlohmann::json& json, int nParams)
     return has("paramIdx", param);
   else if (msg == "SAMFUI")
   {
-    if (!has("msgTag", number) || !has("ctrlTag", number))
+    if (!has("msgTag", integer) || !has("ctrlTag", integer))
       return false;
 
     // The data is base64, which is optional. Its decoded size is worked out from its length and its
@@ -95,11 +99,13 @@ bool IsValidMessageFromWebView(const nlohmann::json& json, int nParams)
     return true;
   }
   else if (msg == "SMMFUI")
-    return has("statusByte", number) && has("dataByte1", number) && has("dataByte2", number);
+    return has("statusByte", statusByte) && has("dataByte1", dataByte) && has("dataByte2", dataByte);
   else if (msg == "SKPFUI")
-    return has("keyCode", number) && has("utf8", string) && has("S", boolean) && has("C", boolean) && has("A", boolean) && has("isUp", boolean);
+    return has("keyCode", integer) && has("utf8", string) && has("S", boolean) && has("C", boolean) && has("A", boolean) && has("isUp", boolean);
 
-  return true; // one of the plug-in's own messages
+  // One of the plug-in's own messages, for a plug-in that overrides OnMessageFromWebView().
+  // It is for that override to check what it reads: nothing here knows what should be in it.
+  return true;
 }
 #endif
 } // namespace
@@ -142,6 +148,7 @@ bool IPlugWCLAP::activate(double sampleRate, uint32_t minFrameCount, uint32_t ma
 
   // IPlugCLAP returns CLAP_PROCESS_TAIL to a host that has the tail extension, to leave it to work out when
   // the plug-in can sleep. Not every WCLAP host that has the extension can do that, so work it out here.
+  // (IPlugCLAP::activate() is what sets this, so it is cleared after it and not before.)
   mHostHasTail = false;
 
   return activated;
@@ -195,6 +202,7 @@ int32_t IPlugWCLAP::WebViewGetURI(const clap_plugin* pPlugin, char* uri, uint32_
   WDL_String str;
   self.GetUIURI(str);
 
+  // The size that the URI needs is returned whether or not it fits, so a host can ask for it with no buffer
   if (uri && uriCapacity)
   {
     strncpy(uri, str.Get(), uriCapacity);
@@ -242,7 +250,8 @@ void IPlugWCLAP::GetUIURI(WDL_String& uri) const
 
 void IPlugWCLAP::OnUIReady()
 {
-  // Nothing takes from these queues unless a UI is ticking the plug-in, so what is in them is out of date
+  // Nothing takes from these queues unless a UI is ticking the plug-in, so what is in them is out of date.
+  // (This is the thread that OnTimer() takes from them on. They don't grow: a full queue drops what is pushed.)
   ParamTuple param;
   while (mParamChangeFromProcessor.ElementsAvailable())
     mParamChangeFromProcessor.Pop(param);
@@ -259,6 +268,7 @@ void IPlugWCLAP::OnUIReady()
 #if defined WEBVIEW_EDITOR_DELEGATE
   OnWebContentLoaded(); // gives the page the parameters, and calls OnUIOpen()
 #else
+  SendStateToUI();
   OnUIOpen();
 #endif
 }
@@ -325,6 +335,10 @@ bool IPlugWCLAP::OnMessageFromUI(const uint8_t* pData, uint32_t size)
     case kWCLAPMsgSMMFUI:
     {
       if (size < 3)
+        return false;
+
+      // What is not MIDI goes no further: a plug-in may well index an array with a note number
+      if (!(pData[0] & 0x80) || ((pData[1] | pData[2]) & 0x80))
         return false;
 
       SendMidiMsgFromUI(IMidiMsg{0, pData[0], pData[1], pData[2]});
@@ -413,6 +427,30 @@ void IPlugWCLAP::WCLAPEvaluateJavaScript(const char* script)
 }
 
 #else
+
+bool IPlugWCLAP::stateLoad(const clap_istream* pStream) noexcept
+{
+  if (!IPlugCLAP::stateLoad(pStream))
+    return false;
+
+  SendStateToUI();
+
+  return true;
+}
+
+void IPlugWCLAP::SendStateToUI()
+{
+  if (!mUIReady)
+    return;
+
+  // The UI module is another instance of the plug-in. Parameter values reach it one by one, but it
+  // knows nothing of any other state the plug-in has unless it is given it, as the controller of a
+  // distributed VST3 is given its processor's state.
+  IByteChunk chunk;
+
+  if (SerializeState(chunk))
+    SendToUI(kWCLAPMsgState, nullptr, 0, chunk.GetData(), chunk.Size());
+}
 
 void IPlugWCLAP::SendControlValueFromDelegate(int ctrlTag, double normalizedValue)
 {

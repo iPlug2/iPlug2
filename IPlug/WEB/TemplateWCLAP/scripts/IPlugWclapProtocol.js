@@ -44,6 +44,7 @@
     SAMFD: 0x83,          // i32 msgTag, bytes
     SMMFD: 0x84,          // u8 status, u8 data1, u8 data2
     SSMFD: 0x85,          // bytes
+    STATE: 0x86,          // bytes: the plug-in's state, as SerializeState() writes it
     EVAL_JS: 0xA0         // UTF-8 JavaScript
   });
 
@@ -115,6 +116,7 @@
       case Msg.SMMFD:
         return size < 4 ? null : { type, status: view.getUint8(1), data1: view.getUint8(2), data2: view.getUint8(3) };
       case Msg.SSMFD:
+      case Msg.STATE:
         return { type, data: rest(1) };
       case Msg.EVAL_JS:
         return { type, script: new TextDecoder().decode(rest(1)) };

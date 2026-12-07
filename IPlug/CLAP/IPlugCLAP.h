@@ -102,7 +102,7 @@ public:
   bool SendMidiMsg(const IMidiMsg& msg) override;
   bool SendSysEx(const ISysEx& msg) override;
 
-protected: // IPlugWCLAP builds on these
+protected: // not private: IPlugWCLAP overrides init(), activate(), extension(), stateLoad() and the gui methods, and uses mHostHasTail
   // clap_plugin
   bool init() noexcept override;
   bool activate(double sampleRate, uint32_t minFrameCount, uint32_t maxFrameCount) noexcept override;

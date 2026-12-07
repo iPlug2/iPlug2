@@ -80,6 +80,7 @@ enum EWCLAPMsg : uint8_t
   kWCLAPMsgSAMFD = 0x83,         // i32 msgTag, bytes
   kWCLAPMsgSMMFD = 0x84,         // u8 status, u8 data1, u8 data2
   kWCLAPMsgSSMFD = 0x85,         // bytes
+  kWCLAPMsgState = 0x86,         // bytes: the plug-in's state, as SerializeState() writes it
   kWCLAPMsgEvalJS = 0xA0         // UTF-8 JavaScript, for a web view page to evaluate
 };
 
