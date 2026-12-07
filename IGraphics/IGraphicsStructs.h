@@ -1935,6 +1935,10 @@ public:
           const IRECT r = Get(idx);
           const IRECT is = Get(i).Intersect(Get(j));
 
+          // Intersects() is also true for rects that only share an edge: nothing to subtract
+          if (is.W() <= 0.f || is.H() <= 0.f)
+            continue;
+
           IRECT pieces[4];
           int nPieces = 0;
 
