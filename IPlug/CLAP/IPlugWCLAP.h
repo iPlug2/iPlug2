@@ -77,6 +77,7 @@ protected:
   bool guiGetPreferredApi(const char** pApi, bool* pIsFloating) noexcept override;
   bool guiCreate(const char* api, bool isFloating) noexcept override;
   void guiDestroy() noexcept override;
+  // The web view is the host's: the plug-in has no window of its own to scale, show, hide or give a parent
   bool guiSetScale(double scale) noexcept override { return false; }
   bool guiShow() noexcept override { return HasUI(); }
   bool guiHide() noexcept override { return HasUI(); }
@@ -115,6 +116,7 @@ private:
   WDL_String mUIPage; // a path within the bundle, or a URL
   WDL_TypedBuf<uint8_t> mMsgBuf; // main thread only, as SendToUI() is
   bool mUIReady = false;
+  bool mSendingToUI = false; // true while the host has mMsgBuf
 };
 
 IPlugWCLAP* MakePlug(const InstanceInfo& info);

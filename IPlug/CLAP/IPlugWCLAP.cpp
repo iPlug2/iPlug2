@@ -65,7 +65,9 @@ bool IsValidMessageFromWebView(const nlohmann::json& json, int nParams)
     return j.is_number_integer() && j.get<int64_t>() >= lo && j.get<int64_t>() <= hi;
   };
   auto param = [&](const nlohmann::json& j) { return inRange(j, 0, nParams - 1); };
-  auto statusByte = [&](const nlohmann::json& j) { return inRange(j, 0x80, 0xFF); };
+  auto statusByte = [&](const nlohmann::json& j) { // not SysEx, which is not a short message
+    return inRange(j, 0x80, 0xFF) && j.get<int64_t>() != 0xF0 && j.get<int64_t>() != 0xF7;
+  };
   auto dataByte = [&](const nlohmann::json& j) { return inRange(j, 0, 0x7F); };
 
   if (!has("msg", string))
@@ -337,8 +339,11 @@ bool IPlugWCLAP::OnMessageFromUI(const uint8_t* pData, uint32_t size)
       if (size < 3)
         return false;
 
-      // What is not MIDI goes no further: a plug-in may well index an array with a note number
-      if (!(pData[0] & 0x80) || ((pData[1] | pData[2]) & 0x80))
+      // What is not a short MIDI message goes no further: a plug-in may well index an array with a
+      // note number, and SysEx has a message of its own
+      const uint8_t status = pData[0];
+
+      if (!(status & 0x80) || status == 0xF0 || status == 0xF7 || ((pData[1] | pData[2]) & 0x80))
         return false;
 
       SendMidiMsgFromUI(IMidiMsg{0, pData[0], pData[1], pData[2]});
@@ -402,8 +407,13 @@ void IPlugWCLAP::SendToUI(EWCLAPMsg type, const void* pHeader, int headerSize, c
   if (!pData || dataSize < 0)
     dataSize = 0;
 
+  // A host might hand over a message from the UI before send() returns, and handling that one may
+  // send another: it must not have the buffer that the host is still reading
+  WDL_TypedBuf<uint8_t> nestedBuf;
+  WDL_TypedBuf<uint8_t>& buf = mSendingToUI ? nestedBuf : mMsgBuf;
+
   const int size = 1 + headerSize + dataSize;
-  uint8_t* pMsg = static_cast<uint8_t*>(mMsgBuf.ResizeOK(size, false));
+  uint8_t* pMsg = static_cast<uint8_t*>(buf.ResizeOK(size, false));
 
   if (!pMsg)
     return;
@@ -416,7 +426,10 @@ void IPlugWCLAP::SendToUI(EWCLAPMsg type, const void* pHeader, int headerSize, c
   if (dataSize)
     memcpy(pMsg + 1 + headerSize, pData, dataSize);
 
+  const bool wasSending = mSendingToUI;
+  mSendingToUI = true;
   mHostWebView->send(GetClapHost().host(), pMsg, static_cast<uint32_t>(size));
+  mSendingToUI = wasSending;
 }
 
 #if defined WEBVIEW_EDITOR_DELEGATE

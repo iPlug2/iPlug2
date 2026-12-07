@@ -130,7 +130,9 @@ def sync_bundle(bundle, files):
     for name, data in files.items():
         path = os.path.join(bundle, *name.split('/'))
 
-        if os.path.isdir(path) and not os.path.islink(path):
+        if os.path.islink(path):
+            os.remove(path)  # or the file that it links to is what would be written
+        elif os.path.isdir(path):
             shutil.rmtree(path)
 
         try:
@@ -158,7 +160,11 @@ def write_archive(archive, files):
             info = tarfile.TarInfo(name)
             info.size = len(files[name])
             info.mode = 0o644
-            tar.addfile(info, io.BytesIO(files[name]))
+
+            try:
+                tar.addfile(info, io.BytesIO(files[name]))
+            except ValueError as e:  # ustar, which every host reads, has no room for a long name
+                fail(f'cannot archive "{name}": {e}')
 
     os.makedirs(os.path.dirname(os.path.abspath(archive)), exist_ok=True)
     temp = archive + '.tmp'

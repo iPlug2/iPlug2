@@ -336,7 +336,7 @@ cmake --build --preset web --target IPlugEffect-wclap-dist
 | `UI` | Bundle | Where the editor is |
 |------|--------|---------------------|
 | `IGRAPHICS` | `module.wasm`, `ui/` | In the page: `ui/` has the Wasm UI module that the `WASM_UI` format builds, with its `<iplug-name>` element and resources. `module.wasm` is built without an editor, as the DSP module of a Wasm build is. The UI module is another instance of the plug-in: it is sent the plug-in's state (what `SerializeState()` writes) when it opens and when the host restores state, and takes it with `UnserializeState()`, as the controller of a distributed VST3 does |
-| `WEBVIEW` | `module.wasm`, `web/` | In `module.wasm`: the plug-in's `WebViewEditorDelegate`. `web/` has the plug-in's own `WEB_RESOURCES`. The build adds a script to each page (`IPlugWclapBridge.js`) that provides `IPlugSendMsg()` and runs the JavaScript that the plug-in evaluates |
+| `WEBVIEW` | `module.wasm`, `web/` | In `module.wasm`: the plug-in's `WebViewEditorDelegate`. `web/` has the plug-in's own `WEB_RESOURCES`. The build adds a script to each page (`IPlugWclapBridge.js`) that provides `IPlugSendMsg()` and runs the JavaScript that the plug-in evaluates. It goes after the first `<head>` in the file, which should not be one in a comment |
 | `NONE` | `module.wasm` | - |
 
 The plug-in and its page exchange binary messages through the host, with CLAP's draft webview extension (`clap.webview/3`). They are what the Wasm build's DSP and UI exchange (see [Message Protocol](#message-protocol)), with one more for the plug-in's state, and are defined in `IPlug/CLAP/IPlugWCLAPProtocol.h` and `IPlug/WEB/TemplateWCLAP/scripts/IPlugWclapProtocol.js`.
