@@ -131,19 +131,15 @@ endif()
 # Configuration function for AAX targets
 function(iplug_configure_aax target project_name)
   target_link_libraries(${target} PUBLIC iPlug2::AAX)
-  # AAX_Export (AAX_Exports.cpp: ACFRegisterPlugin, ACFGetClassFactory, ...) is an
-  # OBJECT library. Linked only through the INTERFACE target above, its usage
-  # requirements propagate but its objects do not, so the plug-in had no ACF entry
-  # points and Pro Tools (Developer too) could not load it. Add the objects directly.
-  # Only when the SDK was added: without it AAX.cmake, included again by the next
-  # project, skips its stub and defines this function, and AAX_Export does not exist.
-  if(TARGET AAX_Export)
-    target_sources(${target} PRIVATE $<TARGET_OBJECTS:AAX_Export>)
-  endif()
 
   # Link the AAX entry points (ACFRegisterPlugin etc.) directly, so that the object file
-  # is actually part of the plug-in binary and the symbols get exported
-  target_link_libraries(${target} PRIVATE AAX_SDK::AAX_Export)
+  # is actually part of the plug-in binary and the symbols get exported.
+  # Only when the SDK was added: without it, a second include of this file (from the next
+  # project) finds iPlug2::AAX, skips the stub above and defines this function, but
+  # AAX_SDK::AAX_Export does not exist and the generate step fails.
+  if(TARGET AAX_SDK::AAX_Export)
+    target_link_libraries(${target} PRIVATE AAX_SDK::AAX_Export)
+  endif()
 
   if(WIN32)
     # Windows: AAX bundle structure is ProjectName.aaxplugin/Contents/x64/ProjectName.aaxplugin
