@@ -74,10 +74,6 @@ if(NOT TARGET iPlug2::CLAP)
     target_link_libraries(iPlug2::CLAP INTERFACE
       "-framework Cocoa"
     )
-  elseif(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-    # WASM/Emscripten support - for future use
-    # CLAP SDK is header-only and works on WASM
-    # Build as STATIC library with --no-entry linker option
   elseif(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
     target_link_libraries(iPlug2::CLAP INTERFACE pthread dl)
   endif()
@@ -131,13 +127,6 @@ function(iplug_configure_clap target project_name)
       LIBRARY_OUTPUT_DIRECTORY "${CLAP_OUTPUT_DIR}"
       LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CLAP_OUTPUT_DIR}"
       LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CLAP_OUTPUT_DIR}"
-    )
-  elseif(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
-    # WASM/Emscripten: Use --no-entry linker option
-    target_link_options(${target} PRIVATE --no-entry)
-    set_target_properties(${target} PROPERTIES
-      OUTPUT_NAME "${project_name}"
-      SUFFIX ".clap"
     )
   endif()
 endfunction()

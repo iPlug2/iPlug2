@@ -110,6 +110,24 @@ void IPlugWasmUI::SendDSPIdleTick()
   });
 }
 
+void IPlugWasmUI::BeginInformHostOfParamChange(int paramIdx)
+{
+  EM_ASM({
+    if (typeof window.iPlugController !== 'undefined' && typeof window.iPlugController.beginParamChange === 'function') {
+      window.iPlugController.beginParamChange($0);
+    }
+  }, paramIdx);
+}
+
+void IPlugWasmUI::EndInformHostOfParamChange(int paramIdx)
+{
+  EM_ASM({
+    if (typeof window.iPlugController !== 'undefined' && typeof window.iPlugController.endParamChange === 'function') {
+      window.iPlugController.endParamChange($0);
+    }
+  }, paramIdx);
+}
+
 bool IPlugWasmUI::EditorResize(int width, int height)
 {
   SetEditorSize(width, height);
