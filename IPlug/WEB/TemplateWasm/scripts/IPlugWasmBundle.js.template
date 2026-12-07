@@ -610,8 +610,14 @@ window.Module = window.Module || {
       const progressBar = this._loading.querySelector('.loading-progress-bar');
       const loadingText = this._loading.querySelector('.loading-text');
 
+      // Emscripten's resource packages report "Downloading data... (<loaded>/<total>)" in bytes
+      const formatBytes = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`;
+
       mod.setStatus = (text) => {
         if (text) {
+          if (text.startsWith('Downloading')) {
+            text = text.replace(/\((\d+)\/(\d+)\)/, (m, loaded, total) => `(${formatBytes(+loaded)} / ${formatBytes(+total)})`);
+          }
           loadingText.textContent = text;
         }
       };
