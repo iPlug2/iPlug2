@@ -465,10 +465,8 @@ void IGraphicsMac::PromptForFile(WDL_String& fileName, WDL_String& path, EFileAc
   NSString* pDefaultPath = nil;
   NSArray* pFileTypes = nil;
 
-  if (fileName.GetLength()){
-    pDefaultFileName = [NSString stringWithUTF8String:fileName.Get()];
-    pDefaultFileName= [pDefaultFileName lastPathComponent];
-   }
+  if (fileName.GetLength())
+    pDefaultFileName = [[NSString stringWithUTF8String:fileName.Get()] lastPathComponent]; // the name field takes a name, not a path
   else
     pDefaultFileName = @"";
   
