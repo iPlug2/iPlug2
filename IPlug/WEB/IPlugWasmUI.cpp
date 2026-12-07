@@ -45,6 +45,12 @@ void IPlugWasmUI::SendParameterValueFromUI(int paramIdx, double value)
   IPlugAPIBase::SendParameterValueFromUI(paramIdx, value);
 }
 
+void IPlugWasmUI::DirtyParametersFromUI()
+{
+  for (int p = 0; p < NParams(); p++)
+    SendParameterValueFromUI(p, GetParam(p)->GetNormalized());
+}
+
 void IPlugWasmUI::SendMidiMsgFromUI(const IMidiMsg& msg)
 {
   EM_ASM({

@@ -53,6 +53,12 @@ void IPlugWeb::SendParameterValueFromUI(int paramIdx, double value)
   IPlugAPIBase::SendParameterValueFromUI(paramIdx, value); // call super class in order to make sure OnParamChangeUI() gets triggered
 };
 
+void IPlugWeb::DirtyParametersFromUI()
+{
+  for (int p = 0; p < NParams(); p++)
+    SendParameterValueFromUI(p, GetParam(p)->GetNormalized());
+}
+
 void IPlugWeb::SendMidiMsgFromUI(const IMidiMsg& msg)
 {
 #if WEBSOCKET_CLIENT
