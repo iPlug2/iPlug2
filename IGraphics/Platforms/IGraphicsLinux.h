@@ -197,6 +197,7 @@ private:
   Colormap mGLColormap = 0;
 
   Display* mDisplay = nullptr;
+  bool mDetectableAutoRepeat = false;
   XIM mInputMethod = nullptr;
   XIC mInputContext = nullptr;
   Window mPlugWnd = 0;
