@@ -1,0 +1,181 @@
+name: Publish Web Examples
+
+# Builds the WebAssembly demos linked from https://iplug2.github.io/ and pushes
+# them to WASM/<Example>/ in iPlug2/iPlug2.github.io (served by GitHub Pages
+# from the master branch).
+
+on:
+  workflow_dispatch:
+    inputs:
+      examples:
+        description: 'Examples to publish (comma-separated, "all" = every demo listed on the site)'
+        type: string
+        default: 'all'
+      dry_run:
+        description: 'Build and upload the pages as an artifact, but do not push to the website'
+        type: boolean
+        default: false
+
+# Never run two publishes at once: they would race on the website repo.
+concurrency:
+  group: publish-web-examples
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # The demos in the table on the site's index.html. Adding one here also needs
+  # a row adding there.
+  SITE_EXAMPLES: >-
+    IPlugEffect
+    IPlugInstrument
+    IPlugDrumSynth
+    IPlugControls
+    IPlugResponsiveUI
+    IPlugVisualizer
+    IPlugChunks
+    IPlugWebUI
+    IPlugSvelteUI
+    IPlugP5js
+    IGraphicsTest
+    IGraphicsStressTest
+    MetaParamTest
+  WEBSITE_REPO: iPlug2/iPlug2.github.io
+  WEBSITE_BRANCH: master
+
+jobs:
+  publish:
+    name: Build and publish WASM demos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve example list
+        env:
+          REQUESTED: ${{ inputs.examples }}
+        run: |
+          NAMES=()
+          if [[ -z "$REQUESTED" || "$REQUESTED" == "all" ]]; then
+            read -ra NAMES <<< "$SITE_EXAMPLES"
+          else
+            IFS=',' read -ra LIST <<< "$REQUESTED"
+            for example in "${LIST[@]}"; do
+              example=$(echo "$example" | xargs)
+              [[ -z "$example" ]] && continue
+              if [[ ! "$example" =~ ^[A-Za-z0-9_]+$ ]]; then
+                echo "::error::Invalid example name: '$example'"
+                exit 1
+              fi
+              NAMES+=("$example")
+            done
+          fi
+          if [[ ${#NAMES[@]} -eq 0 ]]; then
+            echo "::error::No examples to publish"
+            exit 1
+          fi
+          echo "Publishing: ${NAMES[*]}"
+          echo "EXAMPLES=${NAMES[*]}" >> "$GITHUB_ENV"
+
+      - name: Setup Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '7.0.1'
+
+      - name: Install Ninja
+        run: sudo apt-get install -y ninja-build
+
+      - name: Cache SDKs
+        id: cache-sdks
+        uses: actions/cache@v4
+        with:
+          path: |
+            Dependencies/IPlug/VST3_SDK
+            Dependencies/IPlug/CLAP_SDK
+            Dependencies/IPlug/CLAP_HELPERS
+            Dependencies/IPlug/WAM_SDK
+            Dependencies/IPlug/WAM_AWP
+          key: sdks-${{ runner.os }}-${{ hashFiles('Dependencies/IPlug/download-*.sh') }}
+
+      - name: Download Public SDKs
+        if: steps.cache-sdks.outputs.cache-hit != 'true'
+        run: |
+          cd Dependencies/IPlug
+          ./download-iplug-sdks.sh
+
+      - name: Configure CMake
+        run: cmake --preset web -DIPLUG2_DISABLE_DEPRECATION_WARNINGS=ON
+
+      - name: Build
+        run: |
+          TARGETS=()
+          for example in $EXAMPLES; do
+            TARGETS+=(--target "${example}-wasm-dist")
+          done
+          cmake --build --preset web "${TARGETS[@]}"
+
+      # The dist folder holds two copies of each bundled resource: the page only
+      # uses the loaders in scripts/ and the .data files next to index.html, so
+      # drop the other copies along with the local dev server.
+      - name: Stage pages
+        run: |
+          for example in $EXAMPLES; do
+            src="build/web/out/$example"
+            if [[ ! -f "$src/index.html" ]]; then
+              echo "::error::$example did not produce $src/index.html"
+              exit 1
+            fi
+            mkdir -p "staging/$example"
+            rsync -a \
+              --exclude '/serve.py' \
+              --exclude '/*.js' \
+              --exclude '/scripts/*.data' \
+              "$src/" "staging/$example/"
+          done
+          du -sh staging/*
+
+      - name: Upload pages
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-examples
+          path: staging/
+          if-no-files-found: error
+
+      - name: Checkout website
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.WEBSITE_REPO }}
+          ref: ${{ env.WEBSITE_BRANCH }}
+          token: ${{ secrets.ACTIONS_PERSONAL_TOKEN }}
+          path: website
+
+      - name: Publish
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          for example in $EXAMPLES; do
+            mkdir -p "website/WASM/$example"
+            # --delete clears files a previous build left behind (e.g. hashed bundler assets)
+            rsync -a --delete "staging/$example/" "website/WASM/$example/"
+          done
+
+          cd website
+          git add -A WASM
+          if git diff --cached --quiet; then
+            echo "The website is already up to date"
+            exit 0
+          fi
+          git diff --cached --stat
+
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "Dry run: not pushing"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Rebuild WASM demos from ${GITHUB_REPOSITORY}@${GITHUB_SHA::7}" -m "Examples: $EXAMPLES"
+          git push origin "HEAD:$WEBSITE_BRANCH"
