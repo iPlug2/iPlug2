@@ -190,7 +190,7 @@ private:
   inline T DoProcess(T phase)
   {
     auto triangle         = [](T x){ return (2. * (1. - std::abs((WrapPhase(x + 0.25) * 2.) -1.))) - 1.; };
-    auto triangleUnipolar = [](T x){ return 1. - std::abs((x * 2.) - 1. ); };
+    auto triangleUnipolar = [](T x){ return 1. - std::abs((WrapPhase(x + 0.25) * 2.) - 1. ); };
     auto square           = [](T x){ return std::copysign(1., x - 0.5); };
     auto squareUnipolar   = [](T x){ return std::copysign(0.5, x - 0.5) + 0.5; };
     auto rampup           = [](T x){ return (x * 2.) - 1.; };
