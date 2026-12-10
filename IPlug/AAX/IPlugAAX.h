@@ -126,6 +126,11 @@ private:
   IMidiQueue mMidiOutputQueue;
   int mMaxNChansForMainInputBus = 0;
   WDL_String mTrackName;
+  /** Serializes the chunk methods, which the host may call on non-main threads */
+  mutable WDL_Mutex mChunkMutex;
+  /** State serialized in GetChunkSize(), for the following call to GetChunk() */
+  mutable IByteChunk mChunkCache;
+  mutable bool mChunkCacheValid = false;
 };
 
 IPlugAAX* MakePlug(const InstanceInfo& info);
