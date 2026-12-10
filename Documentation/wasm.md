@@ -311,19 +311,64 @@ Each instance has its own:
 
 The WASM module code is shared across all instances, but each instance has isolated state.
 
+## WCLAP Bundles
+
+A [WCLAP](https://github.com/WebCLAP) is a CLAP plug-in compiled to WebAssembly, in a bundle with the web page that is its UI. A WCLAP host loads the bundle: in a browser ([wclap-js](https://github.com/WebCLAP/wclap-js)), or in a native DAW through a bridge plug-in ([wclap-bridge](https://github.com/WebCLAP/wclap-bridge)).
+
+The `WCLAP` format builds one. It is CMake only, and needs the CLAP SDK (`Dependencies/IPlug/download-iplug-sdks.sh`) and Python 3, which packages the bundle. Where node is found, the build also checks that the module is one a host can load:
+
+```bash
+cmake --preset web
+cmake --build --preset web --target IPlugEffect-wclap-dist
+```
+
+| Target | Output |
+|--------|--------|
+| `IPlugEffect-wclap` | `build/web/wclap/IPlugEffect/module.wasm` - the plug-in |
+| `IPlugEffect-wclap-dist` | `build/web/out/IPlugEffect.wclap/` - the bundle, and `IPlugEffect.wclap.tar.gz`, which is what a host fetches over HTTP |
+
+`WCLAP` is in the `ALL` and `WEB` format groups (not `ALL_PLUGINS`), so a plug-in that doesn't name its formats gets it in an Emscripten build. Use `EXCLUDE_FORMATS WCLAP` for a plug-in that can't be one (see [Limitations](#limitations)).
+
+### What Is in a Bundle
+
+`module.wasm` is the plug-in: iPlug2's CLAP wrapper (`IPlugWCLAP`, which is an `IPlugCLAP`), linked as a standalone module with no JavaScript. The host instantiates it and gives it nothing but WASI. The rest depends on the `UI` of `iplug_add_plugin`:
+
+| `UI` | Bundle | Where the editor is |
+|------|--------|---------------------|
+| `IGRAPHICS` | `module.wasm`, `ui/` | In the page: `ui/` has the Wasm UI module that the `WASM_UI` format builds, with its `<iplug-name>` element and resources. `module.wasm` is built without an editor, as the DSP module of a Wasm build is. The UI module is another instance of the plug-in: it is sent the plug-in's state (what `SerializeState()` writes) when it opens and when the host restores state, and takes it with `UnserializeState()`, as the controller of a distributed VST3 does |
+| `WEBVIEW` | `module.wasm`, `web/` | In `module.wasm`: the plug-in's `WebViewEditorDelegate`. `web/` has the plug-in's own `WEB_RESOURCES`. The build adds a script to each page (`IPlugWclapBridge.js`) that provides `IPlugSendMsg()` and runs the JavaScript that the plug-in evaluates. It goes after the first `<head>` in the file, which should not be one in a comment |
+| `NONE` | `module.wasm` | - |
+
+The plug-in and its page exchange binary messages through the host, with CLAP's draft webview extension (`clap.webview/3`). They are what the Wasm build's DSP and UI exchange (see [Message Protocol](#message-protocol)), with one more for the plug-in's state, and are defined in `IPlug/CLAP/IPlugWCLAPProtocol.h` and `IPlug/WEB/TemplateWCLAP/scripts/IPlugWclapProtocol.js`.
+
+### Limitations
+
+- A standalone module has no files, threads, sockets or timers. `LocateResource()` finds nothing, so a plug-in can't load its resources in its DSP. The build fails at link time, or the check that follows it does, if the module needs more than WASI.
+- A C++ exception can't be caught: it aborts the module, and every instance of the plug-in with it. The messages that iPlug2 handles are checked before they are read. A plug-in that overrides `OnMessageFromWebView()` for messages of its own has to check them itself: with nlohmann::json, look for a field (`contains()`, `is_number()`) before reading it (`json["x"]`, `get<T>()`).
+- The plug-in has no timer: its UI ticks it. So `OnIdle()` runs, and what the plug-in queues for its UI is sent (`ISender` data, MIDI from the processor), only while a UI is open.
+- `sample` is `double`, as in a native CLAP. (The other web formats define `SAMPLE_TYPE_FLOAT`.)
+- With a WebView UI: `LoadHTML()` is not supported, `LoadFile()` and `LoadURL()` choose the page when the plug-in is created and can't navigate later, and the completion handler of `EvaluateJavaScript()` gets an empty string.
+- The webview extension is a draft, so a host and a bundle have to agree on its version.
+
+### Testing
+
+The WCLAP [browser test host](https://github.com/WebCLAP/browser-test-host) loads a bundle from a URL. Serve it and `build/web/out/` from one origin, and open it with `?module=<path>/IPlugEffect.wclap.tar.gz`.
+
 ## Comparison with WAM Builds
 
-| Feature | WASM (Split) | WAM |
-|---------|--------------|-----|
-| SDK dependency | None | WAM SDK required |
-| Architecture | Split DSP/UI | Combined |
-| AudioWorklet | Native | Via SDK |
-| Visualization | SAB + postMessage | WAM events |
-| DAW integration | Basic | WAM host support |
+| Feature | WASM (Split) | WAM | WCLAP |
+|---------|--------------|-----|-------|
+| SDK dependency | None | WAM SDK required | CLAP SDK required |
+| Architecture | Split DSP/UI | Combined | Plug-in module + UI page |
+| AudioWorklet | Native | Via SDK | The host's |
+| Visualization | SAB + postMessage | WAM events | Messages through the host |
+| DAW integration | Basic | WAM host support | WCLAP hosts, native DAWs via a bridge |
 
 Use **WASM Split** for: standalone web plugins, embedding in web apps, simple deployment.
 
 Use **WAM** for: DAW integration, WAM-compatible hosts, standardized plugin format.
+
+Use **WCLAP** for: one bundle that runs in WCLAP hosts in the browser and, through a bridge, in native DAWs.
 
 ## See Also
 

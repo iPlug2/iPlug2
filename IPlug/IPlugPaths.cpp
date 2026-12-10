@@ -18,7 +18,9 @@
 #include "IPlugPaths.h"
 
 #if defined OS_WEB
-#include <emscripten/val.h>
+  #if !defined WCLAP_API // a WCLAP is a standalone WASM module, with no JS to call
+  #include <emscripten/val.h>
+  #endif
 #elif defined OS_LINUX
 #include <cerrno>
 #include <unistd.h>
@@ -401,6 +403,14 @@ void VST3PresetsPath(WDL_String& path, const char* mfrName, const char* pluginNa
   path.Set("Presets");
 }
 
+#if defined WCLAP_API
+// A standalone WASM module can't open files, so the DSP half of a WCLAP has no resources.
+// The UI's resources are served to its page by the host, from the bundle.
+EResourceLocation LocateResource(const char*, const char*, WDL_String&, const char*, void*, const char*)
+{
+  return EResourceLocation::kNotFound;
+}
+#else
 EResourceLocation LocateResource(const char* name, const char* type, WDL_String& result, const char*, void*, const char*)
 {
   if (CStringHasContents(name))
@@ -408,7 +418,7 @@ EResourceLocation LocateResource(const char* name, const char* type, WDL_String&
     WDL_String plusSlash;
     WDL_String path(name);
     const char* file = path.get_filepart();
-      
+
     bool foundResource = false;
     
     //TODO: FindResource is not sufficient here
@@ -434,6 +444,7 @@ EResourceLocation LocateResource(const char* name, const char* type, WDL_String&
   }
   return EResourceLocation::kNotFound;
 }
+#endif // !WCLAP_API
 
 #endif
 

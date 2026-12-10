@@ -18,4 +18,6 @@ iplug_add_plugin(${PROJECT_NAME}
   LINK
     iPlug2::Extras::OSC
     iPlug2::Extras::IWebViewControl
+  # A WCLAP's module stands alone: it has no sockets for OSC, and no UI for the log to go to
+  EXCLUDE_FORMATS WCLAP
 )

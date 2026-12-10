@@ -36,14 +36,15 @@ Format names:
   WAM        - Web Audio Module (Emscripten only)
   WASM_DSP   - Wasm Web DSP module (AudioWorklet, Emscripten only)
   WASM_UI    - Wasm Web UI module (IGraphics on main thread, Emscripten only)
+  WCLAP      - WCLAP bundle: the plugin as a WebAssembly CLAP module, with its UI (Emscripten only)
 
 Format groups:
-  ALL            - All formats (APP, VST2, VST3, CLAP, AAX, AU, AUV3, WAM, WASM_DSP, WASM_UI)
+  ALL            - All formats (APP, VST2, VST3, CLAP, AAX, AU, AUV3, WAM, WASM_DSP, WASM_UI, WCLAP)
   ALL_PLUGINS    - All plugin formats without APP (VST2, VST3, CLAP, AAX, AU, AUV3, WAM, WASM_DSP, WASM_UI)
   ALL_DESKTOP    - All desktop formats including AUv3 (APP, VST2, VST3, CLAP, AAX, AU, AUV3)
   MINIMAL_PLUGINS - Core plugin formats (VST3, CLAP, AU)
   DESKTOP        - Desktop formats without AUv3/VST2 (APP, VST3, CLAP, AAX, AU)
-  WEB            - Web formats only (WAM, WASM_DSP, WASM_UI)
+  WEB            - Web formats only (WAM, WASM_DSP, WASM_UI, WCLAP)
   WASM           - Both Wasm modules (WASM_DSP, WASM_UI)
 #]=============================================================================]
 
@@ -54,7 +55,7 @@ function(_iplug_expand_formats input_formats output_var)
   set(result)
   foreach(fmt ${input_formats})
     if(fmt STREQUAL "ALL")
-      list(APPEND result APP VST2 VST3 CLAP AAX AU AUV3 WAM WASM_DSP WASM_UI)
+      list(APPEND result APP VST2 VST3 CLAP AAX AU AUV3 WAM WASM_DSP WASM_UI WCLAP)
     elseif(fmt STREQUAL "ALL_PLUGINS")
       list(APPEND result VST2 VST3 CLAP AAX AU AUV3 WAM WASM_DSP WASM_UI)
     elseif(fmt STREQUAL "ALL_DESKTOP")
@@ -64,7 +65,7 @@ function(_iplug_expand_formats input_formats output_var)
     elseif(fmt STREQUAL "DESKTOP")
       list(APPEND result APP VST3 CLAP AAX AU)
     elseif(fmt STREQUAL "WEB")
-      list(APPEND result WAM WASM_DSP WASM_UI)
+      list(APPEND result WAM WASM_DSP WASM_UI WCLAP)
     elseif(fmt STREQUAL "WASM")
       list(APPEND result WASM_DSP WASM_UI)
     else()
@@ -456,6 +457,56 @@ function(_iplug_create_wasm_targets plugin_name formats sources base_lib ui_type
 endfunction()
 
 # ============================================================================
+# Create the WCLAP targets (Emscripten only): the module, and the bundle with its UI.
+# Call after _iplug_create_wasm_targets(), which may have made the Wasm UI module already.
+# ============================================================================
+function(_iplug_create_wclap_targets plugin_name formats sources base_lib ui_type web_resources)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+    return()
+  endif()
+
+  if(NOT "WCLAP" IN_LIST formats)
+    return()
+  endif()
+
+  if(NOT IPLUG2_WCLAP_SUPPORTED)
+    message(STATUS "Skipping WCLAP targets for '${plugin_name}' - CLAP SDK not available")
+    return()
+  endif()
+
+  add_executable(${plugin_name}-wclap ${sources})
+  iplug_add_target(${plugin_name}-wclap PUBLIC
+    LINK ${base_lib}
+  )
+  iplug_configure_wclap(${plugin_name}-wclap ${plugin_name} ${ui_type})
+
+  # An IGraphics UI can't be part of the WCLAP's module, which has nothing to draw with: it is
+  # the Wasm UI module, in the page that the WCLAP host shows.
+  _iplug_wclap_ui_type(${ui_type} _wclap_ui_type)
+  set(_wclap_ui_args)
+  if(_wclap_ui_type STREQUAL "IGRAPHICS")
+    if(NOT TARGET ${plugin_name}-wasm-ui)
+      add_executable(${plugin_name}-wasm-ui ${sources})
+      iplug_add_target(${plugin_name}-wasm-ui PUBLIC
+        LINK iPlug2::WasmUI ${base_lib}
+      )
+      iplug_configure_wasm_ui(${plugin_name}-wasm-ui ${plugin_name})
+      iplug_build_wasm_ui_dist(${plugin_name}
+        UI_TARGET ${plugin_name}-wasm-ui
+      )
+    endif()
+    set(_wclap_ui_args UI_TARGET ${plugin_name}-wasm-ui)
+  endif()
+
+  iplug_build_wclap_dist(${plugin_name}
+    MODULE_TARGET ${plugin_name}-wclap
+    UI ${ui_type}
+    ${_wclap_ui_args}
+    WEB_RESOURCES ${web_resources}
+  )
+endfunction()
+
+# ============================================================================
 # Add web resources to a bundle target (preserves subdirectory structure under Resources/web/)
 # ============================================================================
 function(_iplug_add_web_resources target resources)
@@ -556,7 +607,7 @@ macro(iplug_add_plugin plugin_name)
   endif()
 
   # Validate FORMATS
-  set(_iplug_valid_formats APP VST2 VST3 VST3_ARA CLAP AAX AU AUV3 WAM WASM_DSP WASM_UI)
+  set(_iplug_valid_formats APP VST2 VST3 VST3_ARA CLAP AAX AU AUV3 WAM WASM_DSP WASM_UI WCLAP)
   set(_iplug_valid_format_groups ALL ALL_PLUGINS ALL_DESKTOP MINIMAL_PLUGINS DESKTOP WEB WASM)
   if(PLUGIN_FORMATS)
     foreach(_fmt ${PLUGIN_FORMATS})
@@ -632,4 +683,5 @@ macro(iplug_add_plugin plugin_name)
   _iplug_create_ios_targets(${plugin_name} "${_iplug_formats}" "${PLUGIN_SOURCES}" "${_iplug_ui_lib}" "${PLUGIN_RESOURCES}" "${PLUGIN_WEB_RESOURCES}" "_${plugin_name}-base")
   _iplug_create_wam_targets(${plugin_name} "${_iplug_formats}" "${PLUGIN_SOURCES}" "${PLUGIN_WAM_SITE_ORIGIN}" "_${plugin_name}-base")
   _iplug_create_wasm_targets(${plugin_name} "${_iplug_formats}" "${PLUGIN_SOURCES}" "_${plugin_name}-base" "${PLUGIN_UI}" "${PLUGIN_WEB_RESOURCES}")
+  _iplug_create_wclap_targets(${plugin_name} "${_iplug_formats}" "${PLUGIN_SOURCES}" "_${plugin_name}-base" "${PLUGIN_UI}" "${PLUGIN_WEB_RESOURCES}")
 endmacro()

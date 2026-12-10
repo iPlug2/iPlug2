@@ -102,7 +102,7 @@ public:
   bool SendMidiMsg(const IMidiMsg& msg) override;
   bool SendSysEx(const ISysEx& msg) override;
 
-private:
+protected: // not private: IPlugWCLAP overrides init(), activate(), extension(), stateLoad() and the gui methods, and uses mHostHasTail
   // clap_plugin
   bool init() noexcept override;
   bool activate(double sampleRate, uint32_t minFrameCount, uint32_t maxFrameCount) noexcept override;
@@ -242,7 +242,9 @@ private:
   bool mGUIOpen = false;
 };
 
+#ifndef WCLAP_API // IPlugWCLAP.h declares its own
 IPlugCLAP* MakePlug(const InstanceInfo& info);
+#endif
 
 END_IPLUG_NAMESPACE
 

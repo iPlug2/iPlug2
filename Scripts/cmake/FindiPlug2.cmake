@@ -48,6 +48,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
   include(${CMAKE_CURRENT_LIST_DIR}/WASMDSP.cmake)
   include(${CMAKE_CURRENT_LIST_DIR}/WASMUI.cmake)
   include(${CMAKE_CURRENT_LIST_DIR}/WASMDist.cmake)
+  include(${CMAKE_CURRENT_LIST_DIR}/WCLAP.cmake)
 endif()
 
 # Include the plugin helper macro (iplug_add_plugin)

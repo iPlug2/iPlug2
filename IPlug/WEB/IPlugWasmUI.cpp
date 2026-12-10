@@ -110,6 +110,24 @@ void IPlugWasmUI::SendDSPIdleTick()
   });
 }
 
+void IPlugWasmUI::BeginInformHostOfParamChange(int paramIdx)
+{
+  EM_ASM({
+    if (typeof window.iPlugController !== 'undefined' && typeof window.iPlugController.beginParamChange === 'function') {
+      window.iPlugController.beginParamChange($0);
+    }
+  }, paramIdx);
+}
+
+void IPlugWasmUI::EndInformHostOfParamChange(int paramIdx)
+{
+  EM_ASM({
+    if (typeof window.iPlugController !== 'undefined' && typeof window.iPlugController.endParamChange === 'function') {
+      window.iPlugController.endParamChange($0);
+    }
+  }, paramIdx);
+}
+
 bool IPlugWasmUI::EditorResize(int width, int height)
 {
   SetEditorSize(width, height);
@@ -182,6 +200,20 @@ static void _SendSysexMsgFromDelegate(int dataSize, uintptr_t pData)
   gPlug->SendSysexMsgFromDelegate(msg);
 }
 
+static void _SetStateFromDSP(int dataSize, uintptr_t pData)
+{
+  if (!gPlug)
+    return;
+
+  // The UI is another instance of the plug-in than the one that processes. This gives it that one's
+  // state, as the controller of a distributed VST3 gets its processor's (IPlugVST3State::SetState())
+  IByteChunk chunk;
+  chunk.PutBytes(reinterpret_cast<const void*>(pData), dataSize);
+
+  if (gPlug->UnserializeState(chunk, 0) >= 0)
+    gPlug->OnRestoreState();
+}
+
 static void _StartIdleTimer()
 {
   gPlug->CreateTimer();
@@ -209,6 +241,7 @@ EMSCRIPTEN_BINDINGS(IPlugWasmUI) {
   function("SAMFD", &_SendArbitraryMsgFromDelegate);
   function("SMMFD", &_SendMidiMsgFromDelegate);
   function("SSMFD", &_SendSysexMsgFromDelegate);
+  function("SetStateFromDSP", &_SetStateFromDSP);
   function("StartIdleTimer", &_StartIdleTimer);
   function("OnParentWindowResize", &_OnParentWindowResize);
 }
