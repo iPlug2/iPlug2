@@ -120,10 +120,15 @@ generate_build_files() {
     runtime_flag="/MTd"
   fi
 
+  # clang 20's immintrin.h always includes rtmintrin.h, whose _xend clashes
+  # with the declaration in clang's intrin.h (included first via SkAssert.h)
+  # in Skia's SSSE3/AVX opts files. Skia doesn't use RTM, so skip the header.
+  local x86_cflags="\"/D__RTMINTRIN_H\""
+
   local extra_args=""
   if [ "$arch" = "Win32" ]; then
     extra_args="
-      extra_cflags = [ \"$runtime_flag\" ]
+      extra_cflags = [ \"$runtime_flag\", $x86_cflags ]
       target_cpu = \"x86\"
     "
   elif [ "$arch" = "ARM64EC" ]; then
@@ -138,7 +143,7 @@ generate_build_files() {
     "
   else
     extra_args="
-      extra_cflags = [ \"$runtime_flag\" ]
+      extra_cflags = [ \"$runtime_flag\", $x86_cflags ]
       target_cpu = \"x64\"
     "
   fi
