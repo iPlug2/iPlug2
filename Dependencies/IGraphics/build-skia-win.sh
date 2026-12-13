@@ -13,7 +13,7 @@ TMP_DIR="$BASE_DIR/tmp/skia"
 WIN_LIB_DIR="$BASE_DIR/win"
 WIN_BIN_DIR="$BASE_DIR/win/bin"
 
-ERROR_MSG="Error: Please provide 'Debug' or 'Release' as the first argument, and 'x64' or 'Win32' as the second argument."
+ERROR_MSG="Error: Please provide 'Debug' or 'Release' as the first argument, and 'x64', 'ARM64EC' or 'Win32' as the second argument."
 
 LIBS=(
   "skia.lib"
@@ -47,23 +47,28 @@ generate_build_files() {
   local arch=$2
   local output_dir="$TMP_DIR/$arch/$config"
 
-  local extra_args=""
+  local runtime_flag="/MT"
   if [ "$config" = "Debug" ]; then
-    extra_args="
-      extra_cflags = [ \"/MTd\" ]
-    "
-  else
-    extra_args="
-      extra_cflags = [ \"/MT\" ]
-    "
+    runtime_flag="/MTd"
   fi
 
+  local extra_args=""
   if [ "$arch" = "Win32" ]; then
-    extra_args="$extra_args
+    extra_args="
+      extra_cflags = [ \"$runtime_flag\" ]
       target_cpu = \"x86\"
     "
+  elif [ "$arch" = "ARM64EC" ]; then
+    # Skia has no ARM64EC target: build its arm64 code paths, and have clang-cl
+    # emit ARM64EC objects. extra_cflags come after Skia's own
+    # --target=arm64-windows, so this --target wins.
+    extra_args="
+      extra_cflags = [ \"$runtime_flag\", \"--target=arm64ec-pc-windows-msvc\" ]
+      target_cpu = \"arm64\"
+    "
   else
-    extra_args="$extra_args
+    extra_args="
+      extra_cflags = [ \"$runtime_flag\" ]
       target_cpu = \"x64\"
     "
   fi
@@ -155,7 +160,7 @@ main() {
   esac
 
   case "$arch" in
-    "x64"|"Win32") ;;
+    "x64"|"ARM64EC"|"Win32") ;;
     *) echo "$ERROR_MSG"; exit 1 ;;
   esac
 

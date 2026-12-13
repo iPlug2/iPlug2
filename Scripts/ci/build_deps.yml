@@ -20,6 +20,12 @@ jobs:
       x64_DEBUG:
         buildPlatform: 'x64'
         buildConfiguration: 'Debug'
+      ARM64EC_RELEASE:
+        buildPlatform: 'ARM64EC'
+        buildConfiguration: 'Release'
+      ARM64EC_DEBUG:
+        buildPlatform: 'ARM64EC'
+        buildConfiguration: 'Debug'
 
   pool:
     vmImage: 'windows-2022'
@@ -100,6 +106,18 @@ jobs:
       artifact: 'DEPS_BUILD_WIN_x64_Debug'
       path: 'Dependencies/Build/'
     displayName: Download x64_Debug Artifact
+
+  - task: DownloadPipelineArtifact@2
+    inputs:
+      artifact: 'DEPS_BUILD_WIN_ARM64EC_Release'
+      path: 'Dependencies/Build/'
+    displayName: Download ARM64EC_Release Artifact
+
+  - task: DownloadPipelineArtifact@2
+    inputs:
+      artifact: 'DEPS_BUILD_WIN_ARM64EC_Debug'
+      path: 'Dependencies/Build/'
+    displayName: Download ARM64EC_Debug Artifact
 
   - task: DeleteFiles@1
     inputs:
