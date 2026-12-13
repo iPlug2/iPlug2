@@ -40,6 +40,9 @@ sync_deps() {
   cd "$SKIA_SRC_DIR"
   echo "Syncing Deps..."
   python tools/git-sync-deps
+  # depot_tools' ninja wrapper needs a bootstrapped depot_tools, so use the
+  # ninja binary that Skia pins in DEPS instead
+  python bin/fetch-ninja
 }
 
 generate_build_files() {
@@ -109,7 +112,7 @@ build_skia() {
   local arch=$2
   local output_dir="$TMP_DIR/$arch/$config"
   
-  ninja -C "$output_dir"
+  ./third_party/ninja/ninja -C "$output_dir"
   
   if [ $? -ne 0 ]; then
     echo "Error: Build failed for $arch $config"
