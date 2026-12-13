@@ -438,6 +438,34 @@ id IGraphicsAccessibilityMac::HitTest(NSPoint point)
 #endif
 }
 
+#if defined IGRAPHICS_COREGRAPHICS
+// IGraphicsCoreGraphics sets the layer's contents, so stop AppKit from making a backing store and replacing them
+- (BOOL) wantsUpdateLayer
+{
+  return YES;
+}
+
+- (void) updateLayer
+{
+}
+
+- (void) setFrameSize: (NSSize) size
+{
+  [super setFrameSize:size];
+  [self setNeedsLayout:YES];
+}
+
+// This is called before a change of size is committed. Drawing here means that the new size and the contents that match it get
+// to the screen together, rather than the contents following on the next timer callback
+- (void) layout
+{
+  [super layout];
+
+  if (mGraphics)
+    [self render];
+}
+#endif
+
 - (id) initWithIGraphics: (IGraphicsMac*) pGraphics
 {
   TRACE
@@ -451,7 +479,11 @@ id IGraphicsAccessibilityMac::HitTest(NSPoint point)
   self.layer.frame = r;
   self.wantsLayer = YES;
   self.layer.opaque = YES;
+#if defined IGRAPHICS_COREGRAPHICS
+  self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawNever; // Otherwise AppKit clears the layer's contents when the view is resized
+#else
   self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
+#endif
   [self registerForDraggedTypes:[NSArray arrayWithObjects: NSFilenamesPboardType, nil]];
   
   #if defined IGRAPHICS_METAL || defined IGRAPHICS_GLES2 || defined IGRAPHICS_GLES3

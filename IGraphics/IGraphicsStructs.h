@@ -2258,7 +2258,7 @@ struct IPattern
     return pattern;
   }
 
-  /** Create a sweep gradient IPattern (SKIA only)
+  /** Create a sweep gradient IPattern (Skia and CoreGraphics only)
    * @param x1 The x position of the centre 
    * @param y1 The y position of the centre 
    * @param stops An initializer list of IColorStops for the stops
@@ -2270,7 +2270,7 @@ struct IPattern
   {
     IPattern pattern(EPatternType::Sweep);
 
-    #ifdef IGRAPHICS_SKIA
+    #if defined IGRAPHICS_SKIA || defined IGRAPHICS_COREGRAPHICS
       angleStart -= 90;
       angleEnd -= 90;
     #endif

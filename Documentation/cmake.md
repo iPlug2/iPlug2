@@ -275,7 +275,7 @@ iPlug2 provides `${IGRAPHICS_LIB}` which is set based on cache variables, allowi
 
 | Variable | Options | Default |
 |----------|---------|---------|
-| `IGRAPHICS_BACKEND` | `NANOVG`, `SKIA` | `NANOVG` |
+| `IGRAPHICS_BACKEND` | `NANOVG`, `SKIA`, `COREGRAPHICS` (macOS/iOS) | `NANOVG` |
 | `IGRAPHICS_RENDERER` | `GL2`, `GL3`, `METAL`, `CPU` | `GL2` (Windows), `METAL` (macOS/iOS) |
 
 ### Configure at Build Time
@@ -289,6 +289,9 @@ cmake -G Ninja -DIGRAPHICS_BACKEND=SKIA -DIGRAPHICS_RENDERER=GL3 ..
 
 # NanoVG with Metal (macOS)
 cmake -G Ninja -DIGRAPHICS_BACKEND=NANOVG -DIGRAPHICS_RENDERER=METAL ..
+
+# CoreGraphics (macOS/iOS). IGRAPHICS_RENDERER is ignored
+cmake -G Ninja -DIGRAPHICS_BACKEND=COREGRAPHICS ..
 ```
 
 ### Available Targets
@@ -303,6 +306,26 @@ iPlug2::IGraphics::NanoVG::Metal # Metal (macOS/iOS)
 iPlug2::IGraphics::Skia::GL3     # OpenGL 3
 iPlug2::IGraphics::Skia::Metal   # Metal (macOS/iOS)
 iPlug2::IGraphics::Skia::CPU     # Software rendering
+
+# CoreGraphics (system frameworks only, drawn on the CPU)
+iPlug2::IGraphics::CoreGraphics  # macOS/iOS
+```
+
+### CoreGraphics
+
+The CoreGraphics backend draws with the 2D frameworks that are part of macOS and iOS, so it has no third-party dependencies and doesn't need a GPU context. Things to be aware of:
+
+- Colors are sRGB, and are color matched to the display.
+- Gradients support more than two stops, all of the `EPatternExtend` modes and sweep gradients, like Skia.
+- Colors in gradients are interpolated without being premultiplied by alpha, like Skia. To fade a color out, use the same color with an alpha of 0, rather than `COLOR_TRANSPARENT`, which is black.
+- `IGraphics::GetDrawContext()` returns a `CGContextRef`, with y pointing down. Save and restore its state around any changes.
+- Controls that use NanoVG, Skia or the GPU directly, such as `IShaderControl`, aren't available.
+
+To use it in an Xcode project, edit the project's xcconfig files: in `EXTRA_ALL_DEFS` replace the existing backend and renderer (e.g. `IGRAPHICS_NANOVG IGRAPHICS_METAL`) with `IGRAPHICS_COREGRAPHICS`, and add the frameworks that it needs to `EXTRA_LNK_FLAGS`:
+
+```
+EXTRA_ALL_DEFS = OBJC_PREFIX=vMyPlugin SWELL_APP_PREFIX=Swell_vMyPlugin IGRAPHICS_COREGRAPHICS
+EXTRA_LNK_FLAGS = -framework IOSurface -framework ImageIO // plus any others that the project already had
 ```
 
 ## Project Structure

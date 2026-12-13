@@ -501,6 +501,25 @@ if(NOT TARGET iPlug2::IGraphics::Skia::CPU)
   )
 endif()
 
+# CoreGraphics drawing backend (macOS and iOS)
+# IGraphicsCoreGraphics.mm is included by IGraphicsMac.mm/IGraphicsIOS.mm, so there are no sources to add
+if(APPLE OR IOS)
+  if(NOT TARGET iPlug2::IGraphics::CoreGraphics)
+    add_library(iPlug2::IGraphics::CoreGraphics INTERFACE IMPORTED)
+
+    target_compile_definitions(iPlug2::IGraphics::CoreGraphics INTERFACE IGRAPHICS_COREGRAPHICS)
+
+    target_link_libraries(iPlug2::IGraphics::CoreGraphics INTERFACE
+      "-framework CoreGraphics"
+      "-framework CoreText"
+      "-framework ImageIO"
+      "-framework IOSurface"
+      "-framework QuartzCore"
+      iPlug2::IGraphics
+    )
+  endif()
+endif()
+
 # =============================================================================
 # IGraphics Extras - Optional modules
 # =============================================================================
@@ -575,15 +594,16 @@ endif()
 # These can be overridden by setting IGRAPHICS_BACKEND and/or IGRAPHICS_RENDERER
 # BEFORE including iPlug2.cmake or calling find_package(iPlug2)
 
-# Backend selection (NANOVG or SKIA)
+# Backend selection (NANOVG, SKIA or COREGRAPHICS)
 if(NOT DEFINED IGRAPHICS_BACKEND)
   set(IGRAPHICS_BACKEND "NANOVG" CACHE STRING "IGraphics drawing backend")
-  set_property(CACHE IGRAPHICS_BACKEND PROPERTY STRINGS "NANOVG" "SKIA")
+  set_property(CACHE IGRAPHICS_BACKEND PROPERTY STRINGS "NANOVG" "SKIA" "COREGRAPHICS")
 endif()
 
 # Renderer selection with platform-aware defaults
 # NANOVG supports: GL2, GL3, METAL (Metal is macOS/iOS only)
 # SKIA supports: GL3, METAL, CPU
+# COREGRAPHICS (macOS/iOS only) has no renderers, so IGRAPHICS_RENDERER is ignored
 if(NOT DEFINED IGRAPHICS_RENDERER)
   if(WIN32)
     set(DEFAULT_RENDERER "GL2")
@@ -610,6 +630,11 @@ if(NOT DEFINED IGRAPHICS_LIB)
     else()
       set(IGRAPHICS_LIB iPlug2::IGraphics::Skia::Metal)
     endif()
+  elseif(IGRAPHICS_BACKEND STREQUAL "COREGRAPHICS")
+    if(NOT APPLE AND NOT IOS)
+      message(FATAL_ERROR "IGRAPHICS_BACKEND=COREGRAPHICS is only available on macOS and iOS.")
+    endif()
+    set(IGRAPHICS_LIB iPlug2::IGraphics::CoreGraphics)
   else()
     # NanoVG
     if(IGRAPHICS_RENDERER STREQUAL "GL3")
@@ -621,5 +646,9 @@ if(NOT DEFINED IGRAPHICS_LIB)
       set(IGRAPHICS_LIB iPlug2::IGraphics::NanoVG)
     endif()
   endif()
-  message(STATUS "IGraphics: ${IGRAPHICS_BACKEND}/${IGRAPHICS_RENDERER} -> ${IGRAPHICS_LIB}")
+  if(IGRAPHICS_BACKEND STREQUAL "COREGRAPHICS")
+    message(STATUS "IGraphics: ${IGRAPHICS_BACKEND} -> ${IGRAPHICS_LIB}")
+  else()
+    message(STATUS "IGraphics: ${IGRAPHICS_BACKEND}/${IGRAPHICS_RENDERER} -> ${IGRAPHICS_LIB}")
+  endif()
 endif()

@@ -17,7 +17,7 @@
 
 #include "IControl.h"
 
-/** Control to test obtaining a drawing API (NanoVG, Skia, Canvas) context and using that API within an IControl
+/** Control to test obtaining a drawing API (NanoVG, Skia, CoreGraphics) context and using that API within an IControl
  *   @ingroup TestControls */
 class TestDrawContextControl : public IControl
 {
@@ -56,6 +56,15 @@ public:
     canvas->rotate(30);
     canvas->translate(-r1.MW(), -r1.MH());
     canvas->drawRect(rect, paint);
+#elif defined IGRAPHICS_COREGRAPHICS
+    CGContextRef context = (CGContextRef) g.GetDrawContext();
+    CGContextSaveGState(context);
+    CGContextTranslateCTM(context, r1.MW(), r1.MH());
+    CGContextRotateCTM(context, DegToRad(30.f));
+    CGContextTranslateCTM(context, -r1.MW(), -r1.MH());
+    CGContextSetRGBFillColor(context, 1., 0., 0., 1.);
+    CGContextFillRect(context, CGRectMake(r1.L, r1.T, r1.W(), r1.H()));
+    CGContextRestoreGState(context);
 #else
     g.DrawText(mText, "UNSUPPORTED", mRECT);
 #endif
