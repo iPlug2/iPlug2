@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NAME_PLACEHOLDER</title>
+  <style>
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+    }
+  </style>
+
+  <!-- The UI of a WCLAP: the page that the WCLAP host shows for the plug-in.
+       It is the IGraphics UI of a Wasm web build (the same bundle and UI module), connected to
+       the plug-in through the host instead of to an AudioWorklet of its own. -->
+
+  <!-- Bundle must load first (initializes Module and web component) -->
+  <script src="scripts/NAME_PLACEHOLDER-bundle.js"></script>
+  <script src="scripts/IPlugWclapController.js"></script>
+
+  <!-- Resource data files (fonts, SVGs, images) -->
+  <!--FONTS--><script src="scripts/fonts.js"></script>
+  <!--SVGS--><script src="scripts/svgs.js"></script>
+  <!--IMGS--><script src="scripts/imgs.js"></script>
+  <!--IMGS2X--><script src="scripts/imgs@2x.js"></script>
+</head>
+<body>
+  <iplug-NAME_PLACEHOLDER_LC></iplug-NAME_PLACEHOLDER_LC>
+
+  <script>
+    const pluginElement = document.querySelector('iplug-NAME_PLACEHOLDER_LC');
+
+    pluginElement.addEventListener('uiready', (e) => {
+      if (!e.detail.module) return;
+
+      const controller = new IPlugWclapController();
+      pluginElement.connectController(controller);
+      controller.start(pluginElement.canvas);
+    });
+  </script>
+</body>
+</html>

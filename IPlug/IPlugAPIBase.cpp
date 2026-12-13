@@ -40,7 +40,9 @@ IPlugAPIBase::IPlugAPIBase(Config c, EAPI plugAPI)
   mBundleID.Set(c.bundleID);
   mAppGroupID.Set(c.appGroupID);
 
+#if defined TRACER_BUILD // CurrentTime() needs localtime(), which a standalone WASM module (WCLAP) can't link
   Trace(TRACELOC, "%s:%s", c.pluginName, CurrentTime());
+#endif
   
   mParamDisplayStr.Set("", MAX_PARAM_DISPLAY_LEN);
 }

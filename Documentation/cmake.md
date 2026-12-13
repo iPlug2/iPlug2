@@ -124,11 +124,13 @@ cmake --build . --config Release
 | AUv2 | `-au` | ✓ | - | - | - | - | - |
 | AUv3 | `AU-framework`, `AUv3-appex` | ✓ | - | - | ✓ | ✓ | - |
 | WAM | `-wam`, `-web` | - | - | - | - | - | ✓ |
+| WASM | `-wasm-dsp`, `-wasm-ui` | - | - | - | - | - | ✓ |
+| WCLAP | `-wclap` | - | - | - | - | - | ✓ |
 
 **Notes:**
 - VST2 requires the VST2 SDK (deprecated, no longer distributed by Steinberg)
 - VST3 requires the VST3 SDK
-- CLAP requires the CLAP SDK
+- CLAP requires the CLAP SDK, as does WCLAP
 - AAX requires the AAX SDK from Avid
 - AUv3 is embedded in the standalone APP on macOS
 - Linux uses X11, NanoVG/GL3, and ALSA/JACK for audio
@@ -265,7 +267,16 @@ emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Release ..
 ninja MyPlugin-wam       # Audio processor (WASM)
 ninja MyPlugin-web       # UI controller (WASM)
 ninja MyPlugin-wam-dist  # Complete distribution package
+
+# Build the split DSP/UI Wasm targets
+ninja MyPlugin-wasm-dist  # DSP module, UI module and the page that loads them
+
+# Build a WCLAP
+ninja MyPlugin-wclap       # The plug-in (module.wasm)
+ninja MyPlugin-wclap-dist  # The bundle (MyPlugin.wclap) and MyPlugin.wclap.tar.gz
 ```
+
+See [Building WASM Plugins](wasm.md) for the Wasm and WCLAP targets.
 
 ## IGraphics Backends
 
@@ -393,17 +404,21 @@ iplug_add_plugin(<name>
 | `AU` | Audio Unit v2 | macOS only |
 | `AUV3` | Audio Unit v3 | macOS, iOS |
 | `WAM` | Web Audio Module | Emscripten only |
+| `WASM_DSP` | DSP module of the split Wasm build | Emscripten only |
+| `WASM_UI` | UI module of the split Wasm build | Emscripten only |
+| `WCLAP` | WCLAP bundle: the plugin as a WebAssembly CLAP module, with its UI (requires CLAP SDK) | Emscripten only |
 
 ### Format Groups
 
 | Group | Expands To | Notes |
 |-------|------------|-------|
-| `ALL` | APP, VST2, VST3, CLAP, AAX, AU, AUV3, WAM | Default. All formats |
-| `ALL_PLUGINS` | VST2, VST3, CLAP, AAX, AU, AUV3, WAM | All plugin formats (no APP) |
-| `ALL_DESKTOP` | APP, VST2, VST3, CLAP, AAX, AU, AUV3 | All desktop formats (no WAM) |
+| `ALL` | APP, VST2, VST3, CLAP, AAX, AU, AUV3, WAM, WASM_DSP, WASM_UI, WCLAP | Default. All formats |
+| `ALL_PLUGINS` | VST2, VST3, CLAP, AAX, AU, AUV3, WAM, WASM_DSP, WASM_UI | All plugin formats (no APP, no WCLAP) |
+| `ALL_DESKTOP` | APP, VST2, VST3, CLAP, AAX, AU, AUV3 | All desktop formats (no web formats) |
 | `MINIMAL_PLUGINS` | VST3, CLAP, AU | Core plugin formats only |
 | `DESKTOP` | APP, VST3, CLAP, AAX, AU | Desktop without VST2/AUv3 |
-| `WEB` | WAM | Web formats only |
+| `WEB` | WAM, WASM_DSP, WASM_UI, WCLAP | Web formats only |
+| `WASM` | WASM_DSP, WASM_UI | Split DSP/UI Wasm build |
 
 ### Examples
 

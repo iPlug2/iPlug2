@@ -52,6 +52,11 @@ public:
 private:
   bool EditorResize(int width, int height) override;
 
+  /** The DSP is not told of parameter change gestures, but a controller may want to be:
+   *  for a WCLAP it passes them on to the host, to group automation */
+  void BeginInformHostOfParamChange(int paramIdx) override;
+  void EndInformHostOfParamChange(int paramIdx) override;
+
   /** Sends a tick message to DSP via controller */
   void SendDSPIdleTick();
 

@@ -100,6 +100,8 @@ cmake -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DIPLUG2_IOS_PLATFORM=VISIONOS ..
 ```bash
 emcmake cmake -G Ninja -DCMAKE_BUILD_TYPE=Release ..
 cmake --build . --target [PluginName]-wam
+cmake --build . --target [PluginName]-wasm-dist   # split DSP/UI Wasm build
+cmake --build . --target [PluginName]-wclap-dist  # WCLAP bundle + [PluginName].wclap.tar.gz (needs the CLAP SDK)
 ```
 
 ## Build Output

@@ -29,6 +29,8 @@
 
 #if defined OS_MAC || defined OS_IOS
 #include <CoreFoundation/CoreFoundation.h>
+#elif defined WCLAP_API
+// A WCLAP is a standalone WASM module: there is no JS event loop to run a timer on
 #elif defined OS_WEB
 #include <emscripten/html5.h>
 #elif defined OS_LINUX
@@ -86,6 +88,13 @@ private:
   UINT_PTR ID = 0;
   ITimerFunction mTimerFunc;
   uint32_t mIntervalMs;
+};
+#elif defined WCLAP_API
+/** A timer that never fires. A WCLAP has no event loop of its own: IPlugWCLAP is ticked by its UI instead. */
+class Timer_impl : public Timer
+{
+public:
+  void Stop() override {}
 };
 #elif defined OS_WEB
 class Timer_impl : public Timer

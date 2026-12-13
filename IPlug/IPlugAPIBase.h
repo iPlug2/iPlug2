@@ -218,6 +218,7 @@ private:
   friend class IPlugAU;
   friend class IPlugAUv3;
   friend class IPlugCLAP;
+  friend class IPlugWCLAP;
   friend class IPlugVST2;
   friend class IPlugVST3;
   friend class IPlugVST3Controller;

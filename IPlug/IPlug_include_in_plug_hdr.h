@@ -74,6 +74,10 @@
   #include "IPlugVST3_Processor.h"
   #define PLUGIN_API_BASE IPlugVST3Processor
   #define API_EXT "vst3"
+#elif defined WCLAP_API // a WCLAP is a CLAP, so CLAP_API is defined too: check for WCLAP_API first
+  #include "IPlugWCLAP.h"
+  #define PLUGIN_API_BASE IPlugWCLAP
+  #define API_EXT "wclap"
 #elif defined CLAP_API
   #include "IPlugCLAP.h"
   #define PLUGIN_API_BASE IPlugCLAP

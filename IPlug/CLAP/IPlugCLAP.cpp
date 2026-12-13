@@ -59,7 +59,7 @@ IPlugCLAP::IPlugCLAP(const InstanceInfo& info, const Config& config)
   mAudioIO64.Resize(nChans);
   
   SetHost(info.mHost->name, version);
-#ifndef OS_LINUX
+#if !defined OS_LINUX && !defined WCLAP_API // a WCLAP is ticked by its UI
   CreateTimer();
 #endif
 }

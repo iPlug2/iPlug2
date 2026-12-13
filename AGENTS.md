@@ -14,9 +14,9 @@ Cross-platform C++ audio plugin framework with two main components:
 1. **IPlug** - Core plugin abstraction layer
 2. **IGraphics** - GUI toolkit with multiple backends (NanoVG - lightweight, fast, Skia - heavyweight, better quality)
 
-**Plugin Formats:** CLAP, VST3, AUv2/AUv3, AAX, WAM (VST2 is supported but deprecated)
+**Plugin Formats:** CLAP, VST3, AUv2/AUv3, AAX, WAM, WCLAP (VST2 is supported but deprecated)
 **Extra Formats:** Standalone App, REAPER extensions (& REAPER plugins - plugins that call the REAPER API)
-**Platforms:** macOS, iOS, Windows, Linux, Web (WAM/WASM)
+**Platforms:** macOS, iOS, Windows, Linux, Web (WAM/WASM/WCLAP)
 
 ## Repo Structure
 
