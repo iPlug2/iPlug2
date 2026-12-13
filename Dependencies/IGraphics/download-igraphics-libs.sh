@@ -19,7 +19,7 @@ SKIA_VERSION=chrome/m130
 
 # URLs where tarballs of releases can be downloaded - no trailing slash
 PNG_URL=https://github.com/glennrp/libpng/archive
-ZLIB_URL=https://www.zlib.net
+ZLIB_URL=https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION#zlib-} # zlib.net only hosts the latest release
 FREETYPE_URL=https://download.savannah.gnu.org/releases/freetype
 SKIA_URL=https://github.com/google/skia.git
 

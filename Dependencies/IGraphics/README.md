@@ -34,7 +34,7 @@ cd ~/Dev/iPlug2/Dependencies/IGraphics
 
 You need to make sure that you have LLVM installed and that it is installed in C://ProgramFiles/LLVM
 
-Now launch a shell with git-bash and execute **build-skia-win.sh** which will build the various static libraries for skia and place the files in the right locations. You need to add arguments for configuration and architecture e.g.
+Now launch a shell with git-bash and execute **build-skia-win.sh** which will build the various static libraries for skia and place the files in the right locations. You need to add arguments for configuration (Debug or Release) and architecture (x64 or ARM64EC) e.g.
 
 ```
 $ cd ~/Dev/iPlug2/Dependencies/IGraphics
