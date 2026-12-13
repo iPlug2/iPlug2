@@ -35,6 +35,7 @@ using VST3_API_BASE = iplug::IPlugVST3Controller;
 #include "ICornerResizerControl.h"
 #include "IPopupMenuControl.h"
 #include "ITextEntryControl.h"
+#include "IColorPickerControl.h"
 #include "IBubbleControl.h"
 
 #ifdef IGRAPHICS_ACCESSKIT
@@ -106,6 +107,10 @@ void IGraphics::Resize(int w, int h, float scale, bool needsPlatformResize)
   if (w == Width() && h == Height() && scale == GetDrawScale()) return;
   
   ReleaseMouseCapture();
+
+  // The picker was placed for the old size
+  if (mColorPickerControl)
+    mColorPickerControl->Close();
 
   mDrawScale = scale;
   mWidth = w;
@@ -228,8 +233,12 @@ void IGraphics::RemoveAllControls()
   mKeyboardFocus = nullptr;
   mModalControl = nullptr;
 
+  if (mColorPickerControl && mInTextEntry == mColorPickerControl.get())
+    ClearInTextEntryControl();
+
   mPopupControl = nullptr;
   mTextEntryControl = nullptr;
+  mColorPickerControl = nullptr;
   mCornerResizer = nullptr;
   mPerfDisplay = nullptr;
     
@@ -438,6 +447,40 @@ void IGraphics::RemoveTextEntryControl()
   mTextEntryControl = nullptr;
 }
 
+void IGraphics::AttachColorPickerControl(const IText& text, bool showAlpha)
+{
+  if (!mColorPickerControl)
+    AttachColorPickerControl(new IColorPickerControl(text, showAlpha));
+}
+
+void IGraphics::AttachColorPickerControl(IColorPickerControl* pControl)
+{
+  RemoveColorPickerControl();
+  mColorPickerControl.reset(pControl);
+  mColorPickerControl->SetDelegate(*GetDelegate());
+}
+
+void IGraphics::RemoveColorPickerControl()
+{
+  IColorPickerControl* pPicker = mColorPickerControl.get();
+
+  if (!pPicker)
+    return;
+
+  pPicker->Close();
+
+  if (mMouseOver == pPicker)
+    ClearMouseOver();
+
+  if (mKeyboardFocus == pPicker)
+    mKeyboardFocus = nullptr;
+
+  for (auto itr = mCapturedMap.begin(); itr != mCapturedMap.end();)
+    itr = itr->second == pPicker ? mCapturedMap.erase(itr) : std::next(itr);
+
+  mColorPickerControl = nullptr;
+}
+
 void IGraphics::ShowBubbleControl(IControl* pCaller, float x, float y, const char* str, EDirection dir, IRECT minimumContentBounds)
 {
   assert(mBubbleControls.GetSize() && "No bubble controls attached");
@@ -614,6 +657,9 @@ void IGraphics::ForAllControlsFunc(IControlFunction func)
   if (mCornerResizer)
     func(mCornerResizer.get());
   
+  if (mColorPickerControl)
+    func(mColorPickerControl.get());
+
   if (mTextEntryControl)
     func(mTextEntryControl.get());
   
@@ -1359,8 +1405,8 @@ void IGraphics::EnableKeyboardNavigation(bool enable)
 
 IControl* IGraphics::GetKeyboardFocus(int* pNodeIdx)
 {
-  // N.B. the pop-up menu control is not in the control stack, but it takes the focus while it is open
-  if (mKeyboardFocus && mKeyboardFocus != mPopupControl.get() && mControls.Find(mKeyboardFocus) < 0)
+  // N.B. the pop-up menu and color picker controls are not in the control stack, but they take the focus while they are open
+  if (mKeyboardFocus && mKeyboardFocus != mPopupControl.get() && mKeyboardFocus != mColorPickerControl.get() && mControls.Find(mKeyboardFocus) < 0)
     mKeyboardFocus = nullptr;
 
   if (pNodeIdx)
@@ -1409,6 +1455,10 @@ IControl* IGraphics::GetModalControl()
   if (mPopupControl && mPopupControl->IsOpen())
     return mPopupControl.get();
 
+  // So is the color picker
+  if (mColorPickerControl && mColorPickerControl->IsOpen())
+    return mColorPickerControl.get();
+
   if (mModalControl && mControls.Find(mModalControl) < 0)
     mModalControl = nullptr;
 
@@ -1420,6 +1470,10 @@ bool IGraphics::ControlIsInModalScope(IControl* pControl)
   IControl* pModal = GetModalControl();
 
   if (!pModal)
+    return true;
+
+  // The text entry that is drawn by IGraphics edits on behalf of another control, which could only have started it if it was in scope
+  if (pControl && pControl == mTextEntryControl.get())
     return true;
 
   for (; pControl; pControl = pControl->GetParent())
@@ -1695,6 +1749,9 @@ IControl* IGraphics::GetMouseControl(float x, float y, bool capture, bool mouseO
   
   if (!pControl && mTextEntryControl && mTextEntryControl->EditInProgress())
     pControl = mTextEntryControl.get();
+
+  if (!pControl && mColorPickerControl && mColorPickerControl->IsOpen())
+    pControl = mColorPickerControl.get();
   
   
 #if !defined(NDEBUG) || defined(IPLUG_LIVE_EDIT)
@@ -2291,6 +2348,22 @@ void IGraphics::CreateTextEntry(IControl& control, const IText& text, const IREC
   // a synchronous platform text entry (e.g. Linux) has already completed and cleared mInTextEntry
   if (mInTextEntry)
     mInTextEntry->SetDirty(false);
+}
+
+bool IGraphics::PromptForColor(IColor& color, const char* str, IColorPickerHandlerFunc func, const IRECT& anchorArea)
+{
+  if (!mColorPickerControl)
+    return CreatePlatformColorPicker(color, str, func);
+
+  ReleaseMouseCapture();
+
+  IRECT anchor = anchorArea;
+
+  if (anchor.Empty() && mMouseDownX >= 0.f && mMouseDownY >= 0.f)
+    anchor = IRECT(mMouseDownX, mMouseDownY, mMouseDownX, mMouseDownY);
+
+  mColorPickerControl->CreateColorPicker(color, str, func, anchor);
+  return true;
 }
 
 void IGraphics::DoCreatePopupMenu(IControl& control, IPopupMenu& menu, const IRECT& bounds, int valIdx, bool isContext)

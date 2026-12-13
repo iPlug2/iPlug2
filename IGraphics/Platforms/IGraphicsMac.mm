@@ -17,6 +17,7 @@
 
 #include "IControl.h"
 #include "IPopupMenuControl.h"
+#include "IColorPickerControl.h"
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -396,6 +397,11 @@ void IGraphicsMac::UpdateTooltips()
     return;
   }
 
+  if (GetColorPickerControl() && GetColorPickerControl()->IsOpen())
+  {
+    return;
+  }
+
   auto func = [this](IControl* pControl)
   {
     if (pControl->GetTooltip() && !pControl->IsHidden())
@@ -597,7 +603,7 @@ void IGraphicsMac::PromptForDirectory(WDL_String& dir, IFileDialogCompletionHand
   }
 }
 
-bool IGraphicsMac::PromptForColor(IColor& color, const char* str, IColorPickerHandlerFunc func)
+bool IGraphicsMac::CreatePlatformColorPicker(IColor& color, const char* str, IColorPickerHandlerFunc func)
 {
   if (mView)
     return [(IGRAPHICS_VIEW*) mView promptForColor:color : func];

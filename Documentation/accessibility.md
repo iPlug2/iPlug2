@@ -58,6 +58,17 @@ A pop-up menu that is drawn by IGraphics (`AttachPopupMenuControl()`) can always
 
 While the menu is open it is modal and has the keyboard focus, which goes back to where it was when the menu closes.
 
+The same goes for the color picker that is drawn by IGraphics (`AttachColorPickerControl()`), which is exposed as a group of sliders (saturation, brightness, hue and opacity) and a text input for the hex code:
+
+| Key | Action in an open color picker |
+|---|---|
+| Tab / Shift+Tab | Move between the square, the hue bar, the opacity bar and the hex field |
+| Arrows | Change the focused part (in the square, left/right is the saturation and up/down the brightness). Hold Shift for bigger steps |
+| Home / End | Set the focused bar to its minimum / maximum |
+| Return | In the hex field, edit the code. Elsewhere, close the picker and keep the color |
+| Escape | Close the picker and go back to the original color |
+| Cmd/Ctrl+C, Cmd/Ctrl+V | Copy / paste the hex code |
+
 Keys that aren't used for navigation still reach the control under the mouse and the function set with `SetKeyHandlerFunc()`, as before. `SetFocusRingColor()` changes the colour of the focus ring.
 
 ## iOS

@@ -86,10 +86,10 @@ Scalable vector graphics assets. Load SVGs with `pGraphics->LoadSVG(RESOURCE_FN)
 - **ITextToggleControl**(bounds, paramIdx, offStr, onStr, textStyle) -- text/icon toggle (pairs with ForkAwesome/Fontaudio icon fonts)
 - **ILEDControl**(bounds, offIntensity) -- LED indicator light, set value to flash
 - **ILambdaControl**(bounds, drawFunc, animDuration, loop, startImmediately) -- inline drawing with lambda
-- **IColorPickerControl**(bounds, selectedColor, style) -- HSL/RGB color picker dialog
 - **IWebViewControl**(bounds, enableDevTools, enableScroll, opaque) -- embedded web view (in `IWebViewControl.h`)
 - **IPlatformViewControl**(bounds, opaque) -- embedded native platform view
 - **IShaderControl**(bounds) -- GPU shader rendering (in `IShaderControl.h`)
 - **ICornerResizerControl** -- corner drag handle for window resize (attached via `AttachCornerResizer`)
 - **IBubbleControl** -- tooltip bubble (attached via `AttachBubbleControl`)
+- **IColorPickerControl** -- color picker popover drawn by IGraphics (attached via `AttachColorPickerControl`, then opened by `PromptForColor(color, title, func, anchorRect)`; `IVColorSwatchControl` uses it automatically). Not for the control stack
 - **IFPSDisplayControl** -- FPS counter (enabled via `ShowFPSDisplay(true)`)

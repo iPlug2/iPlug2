@@ -307,8 +307,9 @@ public:
   bool mCursorLocked = false;
   int mNumCursorHides = 0;
   bool mSupportsMultiTouch = false; // what PlatformSupportsMultiTouch() reports
-  bool mColorPickerAvailable = false; // if true PromptForColor() "picks" mColorPickerResult
+  bool mColorPickerAvailable = false; // if true CreatePlatformColorPicker() "picks" mColorPickerResult
   IColor mColorPickerResult = COLOR_RED;
+  int mNumPlatformColorPickers = 0;
   std::string mFileDialogFileName; // what PromptForFile() "chooses": empty means the dialog was cancelled
   std::string mFileDialogPath;
   std::string mLastFileDialogExt;
@@ -453,8 +454,10 @@ public:
       completionHandler(dir, dir);
   }
 
-  bool PromptForColor(IColor& color, const char* str, IColorPickerHandlerFunc func) override
+  bool CreatePlatformColorPicker(IColor& color, const char* str, IColorPickerHandlerFunc func) override
   {
+    mNumPlatformColorPickers++;
+
     if (!mColorPickerAvailable)
       return false;
 
