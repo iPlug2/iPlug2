@@ -39,7 +39,19 @@ setup_depot_tools() {
 sync_deps() {
   cd "$SKIA_SRC_DIR"
   echo "Syncing Deps..."
-  python tools/git-sync-deps
+  # googlesource rate-limits (HTTP 429) parallel CI jobs, so retry
+  local attempt
+  for attempt in 1 2 3 4; do
+    if python tools/git-sync-deps; then
+      break
+    fi
+    if [ "$attempt" = 4 ]; then
+      echo "Error: git-sync-deps failed"
+      exit 1
+    fi
+    echo "git-sync-deps failed, retrying in $((attempt * 60))s..."
+    sleep $((attempt * 60))
+  done
   # depot_tools' ninja wrapper needs a bootstrapped depot_tools, so use the
   # ninja binary that Skia pins in DEPS instead
   python bin/fetch-ninja
@@ -60,6 +72,17 @@ ARM64EC_PERL='
 '
 
 patch_skia_for_arm64ec() {
+  # Skia has no extra_arflags; add an iplug2_arflags GN arg to the MSVC
+  # librarian so ARM64EC builds can pass /machine:arm64ec to lld-link /lib
+  local toolchain="$SKIA_SRC_DIR/gn/toolchain/BUILD.gn"
+  if ! grep -q "iplug2_arflags" "$toolchain"; then
+    perl -0pi -e 's/^declare_args\(\) \{\n/declare_args() {\n  iplug2_arflags = ""\n/m; s/\{\{arflags\}\} \/OUT:/{{arflags}} \$iplug2_arflags \/OUT:/' "$toolchain"
+    if ! grep -q 'arflags}} $iplug2_arflags /OUT:' "$toolchain"; then
+      echo "Error: could not patch $toolchain for ARM64EC"
+      exit 1
+    fi
+  fi
+
   local marker="$SKIA_SRC_DIR/.iplug2-arm64ec-patched"
   if [ -f "$marker" ]; then
     return
@@ -103,6 +126,7 @@ generate_build_files() {
       extra_cflags = [ \"$runtime_flag\", \"--target=arm64ec-pc-windows-msvc\",
                        \"/U__x86_64__\", \"/U__x86_64\", \"/U__amd64__\", \"/U__amd64\" ]
       target_cpu = \"arm64\"
+      iplug2_arflags = \"/machine:arm64ec\"
     "
   else
     extra_args="
