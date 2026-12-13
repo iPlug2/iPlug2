@@ -32,6 +32,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
     pGraphics->AttachCornerResizer(EUIResizerMode::Scale, true);
     pGraphics->AttachPanelBackground(mBGControlPattern);
     pGraphics->AttachTextEntryControl();
+    pGraphics->AttachColorPickerControl();
     
 #ifndef OS_IOS
     pGraphics->AttachPopupMenuControl(DEFAULT_LABEL_TEXT);
@@ -348,7 +349,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
     toggle = 0;
     toggleRects = sameCell().FracRectHorizontal(0.49f, true);
 
-    for(auto label : {"Disable", "Show Bubble", "OS Text Entry", "OS Menu"})
+    for(auto label : {"Disable", "Show Bubble", "OS Text Entry", "OS Menu", "OS Color"})
     {
       pGraphics->AttachControl(new IVToggleControl(toggleRects.GetGridCell(toggle, 0, 5, 1), [pGraphics, toggle](IControl* pCaller){
         SplashClickActionFunc(pCaller);
@@ -378,6 +379,12 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
             else
               pGraphics->AttachPopupMenuControl();
             break;
+          case 4:
+            if(state)
+              pGraphics->RemoveColorPickerControl();
+            else
+              pGraphics->AttachColorPickerControl();
+            break;
           default:
             break;
         }
@@ -404,10 +411,13 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
     pGraphics->AttachControl(new IVColorSwatchControl(nextCell(), "ColorSpec", setColors, style, IVColorSwatchControl::ECellLayout::kVertical));
 
     auto setBGColor = [pGraphics](int cell, IColor color) {
+      // The background is the bottom layer, so it must be opaque. Otherwise whatever was drawn before (e.g. a color picker) shows through it
+      color.A = 255;
+      pGraphics->GetControlWithTag(kCtrlTagBackgroundSwatch)->As<IVColorSwatchControl>()->SetColor(kBG, color);
       pGraphics->GetBackgroundControl()->As<IPanelControl>()->SetPattern(color);
     };
 
-    pGraphics->AttachControl(new IVColorSwatchControl(nextCell().SubRectVertical(5, 0), "", setBGColor, style.WithColors({COLOR_GRAY}), IVColorSwatchControl::ECellLayout::kVertical, {kBG}, { "Background" }));
+    pGraphics->AttachControl(new IVColorSwatchControl(nextCell().SubRectVertical(5, 0), "", setBGColor, style.WithColors({COLOR_GRAY}), IVColorSwatchControl::ECellLayout::kVertical, {kBG}, { "Background" }), kCtrlTagBackgroundSwatch);
 
     auto setLabelTextColor = [pGraphics](int cell, IColor color) {
       pGraphics->ForControlInGroup("vcontrols", [cell, color](IControl* pControl) {

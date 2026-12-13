@@ -1990,7 +1990,7 @@ void IGraphicsLinux::PromptForDirectory(WDL_String& dir, IFileDialogCompletionHa
   complete();
 }
 
-bool IGraphicsLinux::PromptForColor(IColor& color, const char* str, IColorPickerHandlerFunc func)
+bool IGraphicsLinux::CreatePlatformColorPicker(IColor& color, const char* str, IColorPickerHandlerFunc func)
 {
   GTK3* pGTK = LoadGTK3();
   if (!pGTK || !pGTK->color_chooser_dialog_new)

@@ -24,6 +24,7 @@ mLayoutFunc = [&](IGraphics* pGraphics) {
   pGraphics->EnableMouseOver(true);
   pGraphics->AttachTextEntryControl();
   pGraphics->AttachPopupMenuControl(DEFAULT_LABEL_TEXT);
+  pGraphics->AttachColorPickerControl(); // PromptForColor() opens an IGraphics-drawn popover
   pGraphics->AttachBubbleControl();
 
   const IRECT b = pGraphics->GetBounds();

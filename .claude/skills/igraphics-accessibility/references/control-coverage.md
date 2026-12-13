@@ -23,7 +23,6 @@ Status key: **ok** works as is (just check the label) · **fix** exposed but wro
 | IURLControl | **fix** | Label | `->SetAccessibleRole(EAccessibleRole::Button)` (Click opens the URL). The text is fine as the label |
 | IEditableTextControl | **fix** | Label | `->SetAccessibleRole(EAccessibleRole::TextInput)->SetAccessibleLabel("Name")`. Click opens platform text entry |
 | IVColorSwatchControl | hidden | None | if users can pick colours: `SetAccessibleRole(EAccessibleRole::Button)` + label per swatch purpose |
-| IColorPickerControl | hidden | None | needs a custom override (e.g. Group of H/S/V sliders) |
 | IVKeyboardControl | hidden | None (known limitation) | tell the user. Mention that QWERTY/MIDI input is the accessible path |
 | IVBakedPresetManagerControl, IVDiskPresetManagerControl | partial | container, None; child buttons exposed | check that the child buttons have meaningful labels |
 | IVTabbedPagesControl / IVTabPage | partial | None; the visible page's children are exposed | no tab list is exposed. Consider driving pages from an IVTabSwitchControl with TabList role |
@@ -45,6 +44,6 @@ Status key: **ok** works as is (just check the label) · **fix** exposed but wro
 
 ## Internal / not applicable
 
-IPopupMenuControl (exposed as a Menu of MenuItem nodes while it is open, with keyboard support: nothing to do), ITextEntryControl (contents not exposed: a known limitation), IBubbleControl, ICornerResizerControl, IFPSDisplayControl, IAboutBoxControl.
+IPopupMenuControl (exposed as a Menu of MenuItem nodes while it is open, with keyboard support: nothing to do), IColorPickerControl (exposed as a Group of Saturation/Brightness/Hue/Opacity sliders and a Hex text input while it is open, with keyboard support: nothing to do), ITextEntryControl (contents not exposed: a known limitation), IBubbleControl, ICornerResizerControl, IFPSDisplayControl, IAboutBoxControl.
 
 IWebViewControl and IPlatformViewControl host native views that have their own platform accessibility, and the IGraphics layer doesn't describe them.

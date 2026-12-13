@@ -32,6 +32,7 @@ enum EControlTags
   kCtrlTagGreenLED,
   kCtrlTagBlueLED,
   kCtrlTagAboutBox,
+  kCtrlTagBackgroundSwatch,
   kCtrlTags
 };
 

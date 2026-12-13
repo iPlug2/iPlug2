@@ -1513,7 +1513,7 @@ void IVColorSwatchControl::OnMouseDown(float x, float y, const IMouseMod& mod)
       SetColor(vColorClicked, result);
       if(mColorChosenFunc)
         mColorChosenFunc(cellClicked, result);
-    });
+    }, mCellRects.Get()[cellClicked]);
   }
 }
 
