@@ -3,12 +3,20 @@ parameters:
   displayName: 'Build all example projects (default: only IPlugEffect)'
   type: boolean
   default: false
+- name: buildDeps
+  displayName: 'Rebuild optional dependencies (Skia etc.) instead of downloading pre-built versions'
+  type: boolean
+  default: false
+- name: buildSkia
+  displayName: 'Build Skia graphics backend (in addition to NanoVG)'
+  type: boolean
+  default: false
 
 variables:
-  build_deps: false # set true to build optional dependencies, if false, pre-built versions are downloaded
+  build_deps: ${{ parameters.buildDeps }} # if false, pre-built dependencies are downloaded. Toggle via "Run pipeline" or: az pipelines run --parameters buildDeps=true
 
   #GRAPHICS BACKENDS
-  build_skia: false # set true to build Skia graphics backend (in addition to NanoVG)
+  build_skia: ${{ parameters.buildSkia }}
 
   #ARCHITECTURES
   build_arm64ec: true # build windows arm64ec binaries
