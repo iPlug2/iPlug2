@@ -1,5 +1,6 @@
 parameters:
   buildAllProjects: false
+  buildSkia: false
 
 jobs:
 - job: BUILD_MAC_PROJECTS
@@ -11,7 +12,7 @@ jobs:
     matrix:
       NANOVG:
         graphics: 'NANOVG'
-      ${{ if eq(variables.build_skia, true) }}:
+      ${{ if eq(parameters.buildSkia, true) }}:
         SKIA:
           graphics: 'SKIA'
 
@@ -37,7 +38,7 @@ jobs:
     matrix:
       NANOVG:
         graphics: 'NANOVG'
-      ${{ if eq(variables.build_skia, true) }}:
+      ${{ if eq(parameters.buildSkia, true) }}:
         SKIA:
           graphics: 'SKIA'
 
@@ -67,7 +68,7 @@ jobs:
     matrix:
       NANOVG:
         graphics: 'NANOVG'
-      ${{ if eq(variables.build_skia, true) }}:
+      ${{ if eq(parameters.buildSkia, true) }}:
         SKIA:
           graphics: 'SKIA'
 
