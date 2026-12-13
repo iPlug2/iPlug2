@@ -45,18 +45,38 @@ sync_deps() {
   python bin/fetch-ninja
 }
 
-# clang-cl defines _M_X64 when targeting ARM64EC, which makes Skia take its
-# x86/SSE paths and include x86 intrinsics headers that don't compile for ARM.
-# Treat ARM64EC as ARM. This is a no-op for the other architectures.
+# For ARM64EC, clang-cl defines the x86-64 macros (_M_X64, _M_AMD64,
+# __x86_64__, __amd64__) and not __aarch64__, so Skia and its third-party code
+# take x86/SSE paths and include x86 intrinsics that don't compile for ARM.
+# The GCC-style macros are undefined on the command line (see
+# generate_build_files). _M_X64/_M_AMD64 must stay defined for the Windows SDK
+# headers, so the checks for them in Skia's own sources and third-party deps are
+# rewritten to exclude ARM64EC. The rewrite is a no-op for other architectures.
+ARM64EC_PERL='
+  s/^(\s*)#(\s*)ifdef\s+_M_(X64|AMD64)\b/$1#$2if defined(_M_$3)/;
+  s/^(\s*)#(\s*)ifndef\s+_M_(X64|AMD64)\b/$1#$2if !defined(_M_$3)/;
+  s/\bdefined\s*\(\s*_M_(X64|AMD64)\s*\)/(defined(_M_$1) && !defined(_M_ARM64EC))/g;
+  s/\bdefined\s+_M_(X64|AMD64)\b/(defined(_M_$1) && !defined(_M_ARM64EC))/g;
+'
+
 patch_skia_for_arm64ec() {
-  local features="$SKIA_SRC_DIR/include/private/base/SkFeatures.h"
-  if ! grep -q "_M_ARM64EC" "$features"; then
-    sed -i 's/^#if defined(__i386) || defined(_M_IX86) ||  defined(__x86_64__) || defined(_M_X64)$/#if (defined(__i386) || defined(_M_IX86) || defined(__x86_64__) || defined(_M_X64)) \&\& !defined(_M_ARM64EC)/' "$features"
-    if ! grep -q "_M_ARM64EC" "$features"; then
-      echo "Error: could not patch $features for ARM64EC"
-      exit 1
-    fi
+  local marker="$SKIA_SRC_DIR/.iplug2-arm64ec-patched"
+  if [ -f "$marker" ]; then
+    return
   fi
+  local files
+  files=$(grep -rlE --include='*.h' --include='*.hh' --include='*.hpp' --include='*.inc' \
+    --include='*.c' --include='*.cc' --include='*.cpp' "\b_M_(X64|AMD64)\b" \
+    "$SKIA_SRC_DIR/include" "$SKIA_SRC_DIR/src" "$SKIA_SRC_DIR/modules" "$SKIA_SRC_DIR/third_party")
+  for f in $files; do
+    perl -pi -e "$ARM64EC_PERL" "$f"
+    echo "Patched $f for ARM64EC"
+  done
+  if ! grep -q "_M_ARM64EC" "$SKIA_SRC_DIR/include/private/base/SkFeatures.h"; then
+    echo "Error: could not patch SkFeatures.h for ARM64EC"
+    exit 1
+  fi
+  touch "$marker"
 }
 
 generate_build_files() {
@@ -80,7 +100,8 @@ generate_build_files() {
     # emit ARM64EC objects. extra_cflags come after Skia's own
     # --target=arm64-windows, so this --target wins.
     extra_args="
-      extra_cflags = [ \"$runtime_flag\", \"--target=arm64ec-pc-windows-msvc\" ]
+      extra_cflags = [ \"$runtime_flag\", \"--target=arm64ec-pc-windows-msvc\",
+                       \"/U__x86_64__\", \"/U__x86_64\", \"/U__amd64__\", \"/U__amd64\" ]
       target_cpu = \"arm64\"
     "
   else
