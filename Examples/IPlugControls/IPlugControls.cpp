@@ -411,10 +411,13 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
     pGraphics->AttachControl(new IVColorSwatchControl(nextCell(), "ColorSpec", setColors, style, IVColorSwatchControl::ECellLayout::kVertical));
 
     auto setBGColor = [pGraphics](int cell, IColor color) {
+      // The background is the bottom layer, so it must be opaque. Otherwise whatever was drawn before (e.g. a color picker) shows through it
+      color.A = 255;
+      pGraphics->GetControlWithTag(kCtrlTagBackgroundSwatch)->As<IVColorSwatchControl>()->SetColor(kBG, color);
       pGraphics->GetBackgroundControl()->As<IPanelControl>()->SetPattern(color);
     };
 
-    pGraphics->AttachControl(new IVColorSwatchControl(nextCell().SubRectVertical(5, 0), "", setBGColor, style.WithColors({COLOR_GRAY}), IVColorSwatchControl::ECellLayout::kVertical, {kBG}, { "Background" }));
+    pGraphics->AttachControl(new IVColorSwatchControl(nextCell().SubRectVertical(5, 0), "", setBGColor, style.WithColors({COLOR_GRAY}), IVColorSwatchControl::ECellLayout::kVertical, {kBG}, { "Background" }), kCtrlTagBackgroundSwatch);
 
     auto setLabelTextColor = [pGraphics](int cell, IColor color) {
       pGraphics->ForControlInGroup("vcontrols", [cell, color](IControl* pControl) {
