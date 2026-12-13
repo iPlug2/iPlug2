@@ -71,6 +71,18 @@ ARM64EC_PERL='
   s/\bdefined\s+_M_(X64|AMD64)\b/(defined(_M_$1) && !defined(_M_ARM64EC))/g;
 '
 
+# SkTypeface_win.h forward-declares LOGFONT from UNICODE, which clashes with
+# windows.h in projects whose UNICODE setting differs (C2371 in iPlug2's VST3
+# targets). The prebuilt packages have always shipped with it commented out.
+patch_skia_logfont() {
+  local header="$SKIA_SRC_DIR/include/ports/SkTypeface_win.h"
+  perl -0pi -e 's{^#ifdef UNICODE\ntypedef struct tagLOGFONTW LOGFONTW;\ntypedef LOGFONTW LOGFONT;\n#else\ntypedef struct tagLOGFONTA LOGFONTA;\ntypedef LOGFONTA LOGFONT;\n#endif  // UNICODE\n}{join("", map { "//$_\n" } split /\n/, $&)}me' "$header"
+  if grep -q "^typedef LOGFONT" "$header"; then
+    echo "Error: could not patch $header"
+    exit 1
+  fi
+}
+
 patch_skia_for_arm64ec() {
   # Skia has no extra_arflags; add an iplug2_arflags GN arg to the MSVC
   # librarian so ARM64EC builds can pass /machine:arm64ec to lld-link /lib
@@ -247,6 +259,7 @@ main() {
 
   setup_depot_tools
   sync_deps
+  patch_skia_logfont
   patch_skia_for_arm64ec
   generate_build_files "$config" "$arch"
   build_skia "$config" "$arch"
