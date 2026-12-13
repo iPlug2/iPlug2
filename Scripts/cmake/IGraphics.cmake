@@ -377,6 +377,13 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
   add_library(iPlug2::IGraphics::Skia INTERFACE IMPORTED)
   target_link_libraries(iPlug2::IGraphics::Skia INTERFACE iPlug2::IGraphics)
   target_compile_definitions(iPlug2::IGraphics::Skia INTERFACE IGRAPHICS_SKIA)
+  # Skia's public headers (chrome/m158) use C++20 features such as std::span and <bit>.
+  # Keep u8"" literals as const char* (C++17 behaviour), so existing plugin code still builds.
+  target_compile_features(iPlug2::IGraphics::Skia INTERFACE cxx_std_20)
+  target_compile_options(iPlug2::IGraphics::Skia INTERFACE
+    $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/Zc:char8_t->
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-fno-char8_t>
+  )
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND IGRAPHICS_BACKEND STREQUAL "SKIA")
     set(IPLUG_SKIA_LINUX_DIR "${DEPS_DIR}/Build/linux" CACHE PATH
@@ -427,11 +434,11 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
     set(SKIA_LIB_PATH "${IPLUG_SKIA_LINUX_DIR}/lib")
     set(SKIA_LINUX_LIBS svg skparagraph skshaper skunicode_icu skunicode_core skia)
     if(NOT EXISTS "${SKIA_PATH}/include/core/SkSurface.h")
-      message(FATAL_ERROR "Linux Skia headers missing: ${SKIA_PATH}. Build Skia chrome/m130 and set IPLUG_SKIA_LINUX_DIR.")
+      message(FATAL_ERROR "Linux Skia headers missing: ${SKIA_PATH}. Build Skia chrome/m158 and set IPLUG_SKIA_LINUX_DIR.")
     endif()
     foreach(lib IN LISTS SKIA_LINUX_LIBS)
       if(NOT EXISTS "${SKIA_LIB_PATH}/lib${lib}.a")
-        message(FATAL_ERROR "Linux Skia archive missing: ${SKIA_LIB_PATH}/lib${lib}.a. Build Skia chrome/m130 and set IPLUG_SKIA_LINUX_DIR.")
+        message(FATAL_ERROR "Linux Skia archive missing: ${SKIA_LIB_PATH}/lib${lib}.a. Build Skia chrome/m158 and set IPLUG_SKIA_LINUX_DIR.")
       endif()
       target_link_libraries(iPlug2::IGraphics::Skia INTERFACE "${SKIA_LIB_PATH}/lib${lib}.a")
     endforeach()

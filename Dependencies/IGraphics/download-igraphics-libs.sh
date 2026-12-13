@@ -14,7 +14,7 @@ PKGCONFIG_VERSION=pkg-config-0.28
 EXPAT_VERSION=expat-2.2.5
 PNG_VERSION=v1.6.35
 ZLIB_VERSION=zlib-1.3.1
-SKIA_VERSION=chrome/m130
+SKIA_VERSION=chrome/m158
 #SKIA_VERSION=main
 
 # URLs where tarballs of releases can be downloaded - no trailing slash

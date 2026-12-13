@@ -16,7 +16,7 @@
 #include "include/core/SkFontMgr.h"
 #include "include/core/SkPathEffect.h"
 #include "include/effects/SkDashPathEffect.h"
-#include "include/effects/SkGradientShader.h"
+#include "include/effects/SkGradient.h"
 #include "include/effects/SkImageFilters.h"
 
 #if !defined IGRAPHICS_NO_SKIA_SKPARAGRAPH
@@ -30,7 +30,7 @@
 #endif
 #pragma warning( pop )
 #include "include/gpu/ganesh/SkSurfaceGanesh.h"
-#include "include/gpu/GrBackendSurface.h"
+#include "include/gpu/ganesh/GrBackendSurface.h"
 
 #if defined OS_MAC || defined OS_IOS
   #include "include/utils/mac/SkCGUtils.h"
@@ -66,10 +66,11 @@
 
 #elif defined OS_LINUX
   #include "include/ports/SkFontMgr_fontconfig.h"
+  #include "include/ports/SkFontScanner_FreeType.h"
 #endif
 
 #if defined IGRAPHICS_GL
-  #include "include/gpu/gl/GrGLInterface.h"
+  #include "include/gpu/ganesh/gl/GrGLInterface.h"
   #include "include/gpu/ganesh/gl/GrGLDirectContext.h"
   #include "include/gpu/ganesh/gl/GrGLBackendSurface.h"
 
@@ -247,7 +248,7 @@ SkPaint SkiaPaint(const IPattern& pattern, const IBlend* pBlend)
       SkPoint::Make(x2, y2)
     };
     
-    SkColor colors[8];
+    SkColor4f colors[8];
     SkScalar positions[8];
       
     assert(numStops <= 8);
@@ -255,32 +256,38 @@ SkPaint SkiaPaint(const IPattern& pattern, const IBlend* pBlend)
     for(int i = 0; i < numStops; i++)
     {
       const IColorStop& stop = pattern.GetStop(i);
-      colors[i] = SkiaColor(stop.mColor, pBlend);
+      colors[i] = SkColor4f::FromColor(SkiaColor(stop.mColor, pBlend));
       positions[i] = stop.mOffset;
     }
+
+    const SkSpan<const SkColor4f> colorSpan(colors, numStops);
+    const SkSpan<const float> positionSpan(positions, numStops);
 
     switch (pattern.mType)
     {
     case EPatternType::Linear:
-      paint.setShader(SkGradientShader::MakeLinear(points, colors, positions, numStops, SkiaTileMode(pattern), 0, nullptr));
+    {
+      const SkGradient gradient(SkGradient::Colors(colorSpan, positionSpan, SkiaTileMode(pattern)), {});
+      paint.setShader(SkShaders::LinearGradient(points, gradient));
       break;
+    }
 
     case EPatternType::Radial:
     {
       float xd = points[0].x() - points[1].x();
       float yd = points[0].y() - points[1].y();
       float radius = std::sqrt(xd * xd + yd * yd);
-      paint.setShader(SkGradientShader::MakeRadial(points[0], radius, colors, positions, numStops, SkiaTileMode(pattern), 0, nullptr));
+      const SkGradient gradient(SkGradient::Colors(colorSpan, positionSpan, SkiaTileMode(pattern)), {});
+      paint.setShader(SkShaders::RadialGradient(points[0], radius, gradient));
       break;
     }
 
     case EPatternType::Sweep:
     {
       SkMatrix matrix = SkMatrix::MakeAll(m.mXX, m.mYX, 0, m.mXY, m.mYY, 0, 0, 0, 1);
-      
-      paint.setShader(SkGradientShader::MakeSweep(x1, y1, colors, nullptr, numStops, SkTileMode::kDecal,
-        0, 360 * positions[numStops - 1], 0, &matrix));
-
+      // Stops are spread evenly over the sweep, which ends at the last stop's offset
+      const SkGradient gradient(SkGradient::Colors(colorSpan, SkTileMode::kDecal), {});
+      paint.setShader(SkShaders::SweepGradient(SkPoint::Make(x1, y1), 0, 360 * positions[numStops - 1], gradient, &matrix));
       break;
     }
 
@@ -304,7 +311,7 @@ static sk_sp<SkFontMgr> SFontMgrFactory()
 #elif defined OS_WIN
   return SkFontMgr_New_DirectWrite();
 #elif defined OS_LINUX
-  return SkFontMgr_New_FontConfig(nullptr);
+  return SkFontMgr_New_FontConfig(nullptr, SkFontScanner_Make_FreeType());
 #else
   #error "Not supported"
 #endif
@@ -635,7 +642,7 @@ void IGraphicsSkia::DrawBitmap(const IBitmap& bitmap, const IRECT& dest, int src
 
 void IGraphicsSkia::PathArc(float cx, float cy, float r, float a1, float a2, EWinding winding)
 {
-  SkPath arc;
+  SkPathBuilder arc;
   arc.setIsVolatile(true);
   
   float sweep = (a2 - a1);
@@ -643,7 +650,7 @@ void IGraphicsSkia::PathArc(float cx, float cy, float r, float a1, float a2, EWi
   if (sweep >= 360.f || sweep <= -360.f)
   {
     arc.addCircle(cx, cy, r);
-    mMainPath.addPath(arc, mMatrix, SkPath::kAppend_AddPathMode);
+    mMainPath.addPath(arc.detach(), mMatrix, SkPath::kAppend_AddPathMode);
   }
   else
   {
@@ -659,7 +666,7 @@ void IGraphicsSkia::PathArc(float cx, float cy, float r, float a1, float a2, EWi
     }
       
     arc.arcTo(SkRect::MakeLTRB(cx - r, cy - r, cx + r, cy + r), a1 - 90.f, sweep, false);
-    mMainPath.addPath(arc, mMatrix, SkPath::kExtend_AddPathMode);
+    mMainPath.addPath(arc.detach(), mMatrix, SkPath::kExtend_AddPathMode);
   }
 }
 
@@ -800,7 +807,7 @@ void IGraphicsSkia::PathStroke(const IPattern& pattern, float thickness, const I
       dashArray[i + 1] = options.mDash.GetArray()[(i + 1) % dashCount];
     }
     
-    paint.setPathEffect(SkDashPathEffect::Make(dashArray, dashMax, options.mDash.GetOffset()));
+    paint.setPathEffect(SkDashPathEffect::Make({dashArray, static_cast<size_t>(dashMax)}, options.mDash.GetOffset()));
   }
   
   paint.setStrokeWidth(thickness);
@@ -809,7 +816,7 @@ void IGraphicsSkia::PathStroke(const IPattern& pattern, float thickness, const I
   RenderPath(paint);
   
   if (!options.mPreserve)
-    mMainPath.reset();
+    PathClear();
 }
 
 void IGraphicsSkia::PathFill(const IPattern& pattern, const IFillOptions& options, const IBlend* pBlend)
@@ -825,7 +832,7 @@ void IGraphicsSkia::PathFill(const IPattern& pattern, const IFillOptions& option
   RenderPath(paint);
   
   if (!options.mPreserve)
-    mMainPath.reset();
+    PathClear();
 }
 
 #ifdef IGRAPHICS_DRAWFILL_DIRECT
@@ -911,14 +918,11 @@ void IGraphicsSkia::RenderPath(SkPaint& paint)
     
   if (!mMatrix.isIdentity() && mMatrix.invert(&invMatrix))
   {
-    SkPath path;
-    path.setIsVolatile(true);
-    mMainPath.transform(invMatrix, &path);
-    mCanvas->drawPath(path, paint);
+    mCanvas->drawPath(mMainPath.snapshot(&invMatrix), paint);
   }
   else
   {
-    mCanvas->drawPath(mMainPath, paint);
+    mCanvas->drawPath(mMainPath.snapshot(), paint);
   }
 }
 
