@@ -29,6 +29,7 @@
 // X11 headers first — they define macros (None, Bool, True, False, Status, Complex...)
 // that conflict with C++ identifiers. IGraphicsLinux.h undefines them.
 #include <X11/Xlib.h>
+#include <X11/XKBlib.h>
 #include <X11/Xlib-xcb.h>
 #include <X11/Xutil.h>
 #include <X11/cursorfont.h>
@@ -1060,6 +1061,11 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   mDisplay = XOpenDisplay(nullptr);
   if (!mDisplay)
     return nullptr;
+
+  // Auto-repeat is a per-client XKB setting. This connection belongs to
+  // IGraphics, including when the editor is embedded in a host window.
+  int supported = 0;
+  mDetectableAutoRepeat = XkbSetDetectableAutoRepeat(mDisplay, 1, &supported) && supported;
 
   int screen = DefaultScreen(mDisplay);
   Window root = RootWindow(mDisplay, screen);
@@ -2773,6 +2779,20 @@ void IGraphicsLinux::DispatchX11Events()
   {
     XEvent ev;
     XNextEvent(mDisplay, &ev);
+    // Legacy repeat sends a release followed by a press for the same key
+    // and server timestamp. Keep the press so text controls still repeat.
+    // With detectable repeat, native releases are real even if the next
+    // physical press happens in the same millisecond.
+    if (ev.type == KeyRelease && (!mDetectableAutoRepeat || ev.xkey.send_event) &&
+        ev.xkey.time != 0 && XPending(mDisplay))
+    {
+      XEvent next;
+      XPeekEvent(mDisplay, &next);
+      if (next.type == KeyPress && next.xkey.window == ev.xkey.window &&
+          next.xkey.keycode == ev.xkey.keycode && next.xkey.time == ev.xkey.time &&
+          next.xkey.send_event == ev.xkey.send_event)
+        continue;
+    }
     if (ev.type == Expose && ev.xexpose.window == mTooltipWindow)
     {
       DrawTooltip();
