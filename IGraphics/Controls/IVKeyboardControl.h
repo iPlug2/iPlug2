@@ -793,7 +793,9 @@ public:
     const float y = (handleBounds.H() - (stepSize)) * value;
     const float triangleRamp = std::fabs(value-0.5f) * 2.f;
     
-    g.DrawBitmap(mLayer->GetBitmap(), handleBounds, 0, (int) y);
+    // There is no layer when the bounds are too small to draw the rungs
+    if (mLayer)
+      g.DrawBitmap(mLayer->GetBitmap(), handleBounds, 0, (int) y);
   
     const IRECT cutoutBounds = handleBounds.GetFromBottom(stepSize).GetTranslated(0, -y);
     g.PathRect(cutoutBounds);
