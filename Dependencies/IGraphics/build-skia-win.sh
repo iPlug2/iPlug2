@@ -99,6 +99,14 @@ patch_skia_for_arm64ec() {
     echo "Error: could not patch SkFeatures.h for ARM64EC"
     exit 1
   fi
+  # _MSC_VER is defined for clang-cl, but clang doesn't support __vectorcall
+  # for ARM64EC
+  local pipeline="$SKIA_SRC_DIR/src/opts/SkRasterPipeline_opts.h"
+  perl -pi -e 's/^#elif defined\(_MSC_VER\)\s*$/#elif defined(_MSC_VER) && !defined(_M_ARM64EC)\n/' "$pipeline"
+  if ! grep -q "_MSC_VER) && !defined(_M_ARM64EC)" "$pipeline"; then
+    echo "Error: could not patch $pipeline for ARM64EC"
+    exit 1
+  fi
   touch "$marker"
 }
 
