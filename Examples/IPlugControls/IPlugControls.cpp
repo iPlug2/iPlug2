@@ -1120,7 +1120,7 @@ void IPlugControls::OnReset()
 
 bool IPlugControls::OnMessage(int msgTag, int ctrlTag, int dataSize, const void* pData)
 {
-  // The spectrum analyzers' menus send these without a control tag, so the setting is applied to both senders
+  // The spectrum analyzers' menus send these without a control tag, so the setting is applied to both senders and both controls
   using TSpectrumSender = decltype(mSpectrumSender);
 
   switch (msgTag)
@@ -1130,25 +1130,29 @@ bool IPlugControls::OnMessage(int msgTag, int ctrlTag, int dataSize, const void*
       const int fftSize = *static_cast<const int*>(pData);
       mSpectrumSender.SetFFTSize(fftSize);
       mBarGraphSpectrumSender.SetFFTSize(fftSize);
-      return true;
+      break;
     }
     case IVSpectrumAnalyzerControl<>::kMsgTagOverlap:
     {
       const int overlap = *static_cast<const int*>(pData);
       mSpectrumSender.SetFFTSizeAndOverlap(mSpectrumSender.GetFFTSize(), overlap);
       mBarGraphSpectrumSender.SetFFTSizeAndOverlap(mBarGraphSpectrumSender.GetFFTSize(), overlap);
-      return true;
+      break;
     }
     case IVSpectrumAnalyzerControl<>::kMsgTagWindowType:
     {
       const auto windowType = static_cast<TSpectrumSender::EWindowType>(*static_cast<const int*>(pData));
       mSpectrumSender.SetWindowType(windowType);
       mBarGraphSpectrumSender.SetWindowType(windowType);
-      return true;
+      break;
     }
     default:
       return false;
   }
+
+  // Only the analyzer whose menu was used has updated itself, so bring both up to date with the senders
+  SendSpectrumSettingsToUI();
+  return true;
 }
 
 void IPlugControls::SendSpectrumSettingsToUI()
