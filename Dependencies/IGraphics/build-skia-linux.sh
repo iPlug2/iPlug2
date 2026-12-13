@@ -34,7 +34,7 @@ fi
 (cd "$src" && ./bin/gn gen "$out" --args='
   is_official_build=true
   is_debug=false
-  skia_enable_gpu=true
+  skia_enable_ganesh=true
   skia_enable_graphite=false
   skia_enable_skparagraph=true
   skia_enable_svg=true

@@ -73,7 +73,7 @@ generate_build_files() {
     skia_enable_skottie = true
     skia_enable_svg = true
     skia_enable_pdf = false
-    skia_enable_gpu = true
+    skia_enable_ganesh = true
     skia_use_metal = true
     skia_enable_graphite = true
     skia_enable_skparagraph = true
