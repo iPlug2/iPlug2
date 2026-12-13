@@ -60,15 +60,17 @@ sync_deps() {
 # For ARM64EC, clang-cl defines the x86-64 macros (_M_X64, _M_AMD64,
 # __x86_64__, __amd64__) and not __aarch64__, so Skia and its third-party code
 # take x86/SSE paths and include x86 intrinsics that don't compile for ARM.
-# The GCC-style macros are undefined on the command line (see
-# generate_build_files). _M_X64/_M_AMD64 must stay defined for the Windows SDK
-# headers, so the checks for them in Skia's own sources and third-party deps are
-# rewritten to exclude ARM64EC. The rewrite is a no-op for other architectures.
+# The compiler's own headers rely on those macros for ARM64EC (undefining
+# __x86_64__ hides e.g. _BitScanForward64 in clang's intrin.h, and the Windows
+# SDK needs _M_X64), so instead the checks for them in Skia's sources and its
+# third-party deps are rewritten to exclude ARM64EC. The rewrite is a no-op for
+# other architectures.
+X64_MACROS='_M_X64|_M_AMD64|__x86_64__|__x86_64|__amd64__|__amd64'
 ARM64EC_PERL='
-  s/^(\s*)#(\s*)ifdef\s+_M_(X64|AMD64)\b/$1#$2if defined(_M_$3)/;
-  s/^(\s*)#(\s*)ifndef\s+_M_(X64|AMD64)\b/$1#$2if !defined(_M_$3)/;
-  s/\bdefined\s*\(\s*_M_(X64|AMD64)\s*\)/(defined(_M_$1) && !defined(_M_ARM64EC))/g;
-  s/\bdefined\s+_M_(X64|AMD64)\b/(defined(_M_$1) && !defined(_M_ARM64EC))/g;
+  s/^(\s*)#(\s*)ifdef\s+('"$X64_MACROS"')\b/$1#$2if defined($3)/;
+  s/^(\s*)#(\s*)ifndef\s+('"$X64_MACROS"')\b/$1#$2if !defined($3)/;
+  s/\bdefined\s*\(\s*('"$X64_MACROS"')\s*\)/(defined($1) && !defined(_M_ARM64EC))/g;
+  s/\bdefined\s+('"$X64_MACROS"')\b/(defined($1) && !defined(_M_ARM64EC))/g;
 '
 
 # SkTypeface_win.h forward-declares LOGFONT from UNICODE, which clashes with
@@ -106,7 +108,7 @@ patch_skia_for_arm64ec() {
   fi
   local files
   files=$(grep -rlE --include='*.h' --include='*.hh' --include='*.hpp' --include='*.inc' \
-    --include='*.c' --include='*.cc' --include='*.cpp' "\b_M_(X64|AMD64)\b" \
+    --include='*.c' --include='*.cc' --include='*.cpp' "\b($X64_MACROS)\b" \
     "$SKIA_SRC_DIR/include" "$SKIA_SRC_DIR/src" "$SKIA_SRC_DIR/modules" "$SKIA_SRC_DIR/third_party")
   for f in $files; do
     perl -pi -e "$ARM64EC_PERL" "$f"
@@ -158,8 +160,7 @@ generate_build_files() {
     # emit ARM64EC objects. extra_cflags come after Skia's own
     # --target=arm64-windows, so this --target wins.
     extra_args="
-      extra_cflags = [ \"$runtime_flag\", \"--target=arm64ec-pc-windows-msvc\",
-                       \"/U__x86_64__\", \"/U__x86_64\", \"/U__amd64__\", \"/U__amd64\" ]
+      extra_cflags = [ \"$runtime_flag\", \"--target=arm64ec-pc-windows-msvc\" ]
       target_cpu = \"arm64\"
       iplug2_arflags = \"/machine:arm64ec\"
     "
