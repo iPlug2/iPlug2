@@ -62,6 +62,10 @@ if(NOT TARGET iPlug2::WasmDSP)
     NDEBUG=1
   )
 
+  if(IPLUG2_WASM_WEBMCP)
+    target_compile_definitions(iPlug2::WasmDSP INTERFACE IPLUG_WEBMCP=1)
+  endif()
+
   # Minimal exports - JS calls via emscripten bindings
   set(WASM_DSP_EXPORTS "'_malloc','_free'")
 
@@ -69,11 +73,17 @@ if(NOT TARGET iPlug2::WasmDSP)
   # CRITICAL: SINGLE_FILE=1 embeds WASM as BASE64 for synchronous loading in AudioWorklet
   # CRITICAL: BINARYEN_ASYNC_COMPILATION=0 for synchronous compilation in AudioWorklet scope
   # NOTE: ENVIRONMENT=web,worker,shell needed for AudioWorklet
+  # Older SDKs expose the heap views automatically and warn on explicit exports.
+  set(WASM_DSP_HEAP_EXPORTS ",'HEAPF32','HEAPU8'")
+  if(EMSCRIPTEN_VERSION VERSION_LESS_EQUAL "3.1.44")
+    set(WASM_DSP_HEAP_EXPORTS "")
+  endif()
+
   target_link_options(iPlug2::WasmDSP INTERFACE
     "SHELL:-s ALLOW_MEMORY_GROWTH=1"
     "--bind"
     "SHELL:-s EXPORTED_FUNCTIONS=[${WASM_DSP_EXPORTS}]"
-    "SHELL:-s EXPORTED_RUNTIME_METHODS=['ccall','cwrap','setValue','UTF8ToString','HEAPF32','HEAPU8']"
+    "SHELL:-s EXPORTED_RUNTIME_METHODS=['ccall','cwrap','setValue','UTF8ToString'${WASM_DSP_HEAP_EXPORTS}]"
     "SHELL:-s BINARYEN_ASYNC_COMPILATION=0"
     "SHELL:-s SINGLE_FILE=1"
     "SHELL:-s ENVIRONMENT=web,worker,shell"

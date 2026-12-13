@@ -12,6 +12,7 @@ on:
       - 'IGraphics/**'
       - 'WDL/**'
       - 'Tests/Automated/**'
+      - 'Tests/WebMCP/**'
       - 'CMakeLists.txt'
       - 'Tests/CMakeLists.txt'
       - 'iPlug2.cmake'
@@ -24,6 +25,7 @@ on:
       - 'IGraphics/**'
       - 'WDL/**'
       - 'Tests/Automated/**'
+      - 'Tests/WebMCP/**'
       - 'CMakeLists.txt'
       - 'Tests/CMakeLists.txt'
       - 'iPlug2.cmake'
@@ -113,6 +115,41 @@ jobs:
   # ============================================================================
   # Web: Emscripten/WebAssembly, run under node
   # ============================================================================
+  webmcp:
+    name: WebMCP preview and default build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test Tests/WebMCP/*.test.cjs
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.44'
+      - name: Build and verify both distributions
+        run: |
+          for mode in default preview; do
+            args=()
+            if [[ "$mode" == preview ]]; then args+=(-DIPLUG2_WASM_WEBMCP=ON); fi
+            emcmake cmake -S Examples/IPlugEffect -B "build/$mode" -DCMAKE_BUILD_TYPE=Debug "${args[@]}"
+            cmake --build "build/$mode" --target IPlugEffect-wasm-dist --parallel 2
+            dist="build/$mode/out/IPlugEffect"
+            test -s "$dist/index.html"
+            test -s "$dist/scripts/IPlugEffect-ui.js"
+            if [[ "$mode" == preview ]]; then
+              test -s "$dist/scripts/IPlugWasmWebMCP.js"
+              grep -q 'IPlugWasmWebMCP.js' "$dist/index.html"
+              grep -q '_iplug_webmcp_get_ui_tree' "$dist/scripts/IPlugEffect-ui.js"
+            else
+              test ! -e "$dist/scripts/IPlugWasmWebMCP.js"
+              if grep -qE 'IPlugWasmWebMCP.js|_iplug_webmcp_' "$dist/index.html" "$dist/scripts/IPlugEffect-ui.js"; then
+                echo "Unexpected WebMCP script or exports in default build"
+                exit 1
+              fi
+            fi
+          done
+
   web:
     name: Web (Emscripten, node)
     runs-on: ubuntu-24.04
