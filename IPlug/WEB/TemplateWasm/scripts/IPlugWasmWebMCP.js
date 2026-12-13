@@ -14,7 +14,7 @@
  * readiness and reports structured error codes with hints.
  *
  * Shared, verbatim script (no build-time placeholders): copied next to
- * IPlugWasmHostControls.js by the CMake and Makefile distribution steps.
+ * IPlugWasmHostControls.js by CMake when IPLUG2_WASM_WEBMCP is enabled.
  */
 (function () {
   'use strict';
@@ -989,7 +989,7 @@
       });
 
       this._add('pointer', {
-        description: 'Simulate pointer input on the IGraphics canvas in logical units. action: down | up | move | click | drag (x,y to x2,y2 over steps) | wheel (deltaY). button 0 = left, 2 = right. Exercises the controls\' real mouse handlers.',
+        description: 'Simulate pointer input on the IGraphics canvas in logical units. action: down | up | move | click | drag (x,y to x2,y2 over steps) | wheel (raw WheelEvent.deltaY). button 0 = left, 2 = right. Exercises the controls\' real mouse handlers.',
         gate: () => this._gateUI(), requires: ['ui'],
         input: { type: 'object', properties: {
           action: { type: 'string', enum: ['down', 'up', 'move', 'click', 'drag', 'wheel'] },

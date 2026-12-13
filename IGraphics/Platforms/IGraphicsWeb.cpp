@@ -522,7 +522,7 @@ using namespace igraphics;
 using namespace emscripten;
 
 // Instance registry for multi-instance support (Shadow DOM / web components).
-// Declared in IGraphics_include_in_plug_src.h; defined here so every build that
+// Declared in IGraphicsWeb.h and defined here so every build that
 // compiles this file links, plugin or not.
 std::vector<IGraphicsWeb*> gGraphicsInstances;
 
@@ -660,8 +660,8 @@ static EM_BOOL outside_mouse_callback(int eventType, const EmscriptenMouseEvent*
   val rect = pGraphics->GetCanvas().call<val>("getBoundingClientRect");
   info.x = (pEvent->targetX - rect["left"].as<double>()) / pGraphics->GetDrawScale();
   info.y = (pEvent->targetY - rect["top"].as<double>()) / pGraphics->GetDrawScale();
-  info.dX = pEvent->movementX;
-  info.dY = pEvent->movementY;
+  info.dX = pEvent->movementX / pGraphics->GetDrawScale();
+  info.dY = pEvent->movementY / pGraphics->GetDrawScale();
   info.ms = {(pEvent->buttons & 1) != 0, (pEvent->buttons & 2) != 0, static_cast<bool>(pEvent->shiftKey), static_cast<bool>(pEvent->ctrlKey), static_cast<bool>(pEvent->altKey)};
   std::vector<IMouseInfo> list {info};
   
@@ -700,8 +700,8 @@ static EM_BOOL mouse_callback(int eventType, const EmscriptenMouseEvent* pEvent,
   IMouseInfo info;
   info.x = pEvent->targetX / pGraphics->GetDrawScale();
   info.y = pEvent->targetY / pGraphics->GetDrawScale();
-  info.dX = pEvent->movementX;
-  info.dY = pEvent->movementY;
+  info.dX = pEvent->movementX / pGraphics->GetDrawScale();
+  info.dY = pEvent->movementY / pGraphics->GetDrawScale();
   info.ms = {(pEvent->buttons & 1) != 0,
              (pEvent->buttons & 2) != 0,
              static_cast<bool>(pEvent->shiftKey),
@@ -987,6 +987,10 @@ IGraphicsWeb::IGraphicsWeb(IGEditorDelegate& dlg, int w, int h, int fps, float s
 
 void IGraphicsWeb::RegisterCanvasEvents()
 {
+#ifdef IPLUG_WEBMCP
+  mCanvas.set("_iplugGraphics", val(reinterpret_cast<uintptr_t>(this)));
+#endif
+
   // Window-level events always work
   emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, 1, key_callback);
   emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, 1, key_callback);
@@ -1000,9 +1004,6 @@ void IGraphicsWeb::RegisterCanvasEvents()
       var pGraphics = $0;
       var canvas = Module.canvas;
       if (!canvas) return;
-
-      // Store reference for cleanup
-      canvas._iplugGraphics = pGraphics;
 
       canvas.addEventListener('mousedown', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 0, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
@@ -1054,9 +1055,6 @@ void IGraphicsWeb::RegisterCanvasEvents()
   }
   else
   {
-    // Expose the IGraphics pointer to page scripts (WebMCP bridge) here too
-    mCanvas.set("_iplugGraphics", val(reinterpret_cast<uintptr_t>(this)));
-
     // Regular DOM: use emscripten's callback system
     const char* target = mCanvasSelector.c_str();
     emscripten_set_mousedown_callback(target, this, 1, mouse_callback);
@@ -1074,6 +1072,10 @@ void IGraphicsWeb::RegisterCanvasEvents()
 
 void IGraphicsWeb::UnregisterCanvasEvents()
 {
+#ifdef IPLUG_WEBMCP
+  if (!mCanvas.isUndefined() && !mCanvas.isNull())
+    mCanvas.delete_("_iplugGraphics");
+#endif
   const char* target = mCanvasSelector.c_str();
 
   emscripten_set_mousedown_callback(target, this, 1, nullptr);
@@ -1621,8 +1623,8 @@ void iGraphicsMouseCallback(void* pGraphics, int eventType, double x, double y, 
   IMouseInfo info;
   info.x = x / scale;
   info.y = y / scale;
-  info.dX = dx;
-  info.dY = dy;
+  info.dX = dx / scale;
+  info.dY = dy / scale;
   info.ms = {(buttons & 1) != 0, (buttons & 2) != 0, static_cast<bool>(shift), static_cast<bool>(ctrl), static_cast<bool>(alt)};
   std::vector<IMouseInfo> list{info};
 

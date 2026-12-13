@@ -251,16 +251,16 @@ class NAME_PLACEHOLDERProcessor extends AudioWorkletProcessor {
         const given = ['normalized', 'value', 'text'].filter((key) => entry[key] !== undefined);
         if (given.length !== 1) fail('Provide exactly one of normalized, value or text.');
 
+        let normalized;
         if (entry.text !== undefined) {
           if (typeof entry.text !== 'string') fail('text must be a string.');
-          return { paramIdx: entry.paramIdx, text: entry.text };
-        }
-
-        let normalized;
-        if (entry.value !== undefined) {
+          normalized = Module.paramTextToNormalized(this.instanceId, entry.paramIdx, entry.text);
+          if (normalized < 0) fail('Invalid parameter text or value outside the parameter range.');
+        } else if (entry.value !== undefined) {
           if (!Number.isFinite(entry.value)) fail('value must be a finite number.');
           if (typeof Module.paramToNormalized !== 'function') fail('Native values are not supported by this DSP build; use normalized.', 'not-supported');
           normalized = Module.paramToNormalized(this.instanceId, entry.paramIdx, entry.value);
+          if (normalized < 0) fail('Value outside the parameter range.');
         } else {
           normalized = entry.normalized;
         }
@@ -269,9 +269,7 @@ class NAME_PLACEHOLDERProcessor extends AudioWorkletProcessor {
       };
 
       const apply = (resolved) => {
-        const ok = resolved.text !== undefined
-          ? Module.setParamFromString(this.instanceId, resolved.paramIdx, resolved.text)
-          : Module.setParamNormalized(this.instanceId, resolved.paramIdx, resolved.normalized);
+        const ok = Module.setParamNormalized(this.instanceId, resolved.paramIdx, resolved.normalized);
         if (!ok) fail(`Could not set parameter ${resolved.paramIdx}.`, 'dsp-error');
       };
 

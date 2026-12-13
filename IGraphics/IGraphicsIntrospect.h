@@ -18,6 +18,8 @@
  * so that a native transport can reuse it later. Controls are addressed by
  * their index in the control stack; stable identity should use the control
  * tag which every descriptor reports.
+ * The implementation uses RTTI and STL strings for development tooling.
+ * CMake compiles it only for opt-in WebMCP previews.
  */
 
 #include <cstdlib>

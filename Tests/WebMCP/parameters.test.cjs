@@ -31,6 +31,10 @@ test('batch setParameters is all-or-nothing', async () => {
   const { controller, dsp } = makeControllerPair(env);
   await assert.rejects(controller.request('setParameters', { values: [{ paramIdx: 0, normalized: 1 }, { paramIdx: 4, normalized: 0 }] }), /Invalid parameter index/);
   assert.equal(dsp.echo.length, 0);
+  await assert.rejects(controller.request('setParameters', { values: [
+    { paramIdx: 0, normalized: 1 }, { paramIdx: 0, text: '25garbage' }
+  ] }), /Invalid parameter text/);
+  assert.equal(dsp.echo.length, 0);
   const result = await controller.request('setParameters', { values: [{ paramIdx: 0, normalized: 0.25 }] });
   assert.equal(result.changed.length, 1);
   assert.equal(dsp.normalized, 0.25);

@@ -28,12 +28,7 @@
   #include <vector>
   #include <algorithm>
 
-  // Instance registry for multi-instance support (Shadow DOM / web components).
-  // Defined in IGraphicsWeb.cpp so that builds which compile IGraphicsWeb.cpp
-  // without an IGraphics plugin (e.g. the WebView UI module) still link.
-  extern std::vector<iplug::igraphics::IGraphicsWeb*> gGraphicsInstances;
-  void RegisterGraphicsInstance(iplug::igraphics::IGraphicsWeb* pGraphics);
-  void UnregisterGraphicsInstance(iplug::igraphics::IGraphicsWeb* pGraphics);
+  #include "IGraphicsWeb.h"
 
   void StartMainLoopTimer()
   {

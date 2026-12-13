@@ -95,7 +95,7 @@ function makeFakeDSPModule() {
     getNumParams: () => 1,
     onParam: (_, idx, v) => { normalized = v; },
     setParamNormalized: (_, idx, v) => set(v),
-    setParamFromString: (_, idx, str) => { const value = parseFloat(str); if (!Number.isFinite(value)) return false; return set(Math.sqrt(value / 100)); },
+    paramTextToNormalized: (_, idx, str) => str.trim() && Number.isFinite(Number(str)) ? Math.sqrt(Number(str) / 100) : -1,
     paramToNormalized: (_, idx, value) => Math.sqrt(value / 100),
     resetParam: () => set(0.5),
     getParamDisplay: () => param().display,

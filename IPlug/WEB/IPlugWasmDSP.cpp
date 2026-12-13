@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 #include <emscripten.h>
@@ -615,13 +616,16 @@ static bool SetParamNormalizedAndEcho(IPlugWasmDSP* pInstance, int paramIdx, dou
   if (!pInstance || paramIdx < 0 || paramIdx >= pInstance->NParams() || !std::isfinite(normalized))
     return false;
 
-  normalized = Clip(normalized, 0., 1.);
+  if (normalized < 0. || normalized > 1.)
+    return false;
 
   ENTER_PARAMS_MUTEX
   pInstance->SetParameterValue(paramIdx, normalized);
+  const double applied = pInstance->GetParam(paramIdx)->GetNormalized();
   LEAVE_PARAMS_MUTEX
 
-  pInstance->SendParameterValueFromDelegate(paramIdx, pInstance->GetParam(paramIdx)->GetNormalized(), true);
+  // This posts a copy to the worklet port. Keep the JS call outside the lock.
+  pInstance->SendParameterValueFromDelegate(paramIdx, applied, true);
   return true;
 }
 
@@ -630,25 +634,46 @@ static bool _setParamNormalized(int instanceId, int paramIdx, double normalized)
   return SetParamNormalizedAndEcho(GetInstance(instanceId), paramIdx, normalized);
 }
 
-static bool _setParamFromString(int instanceId, int paramIdx, std::string str)
+// Resolve every entry before applying a batch. IParam::StringToValue and
+// ToNormalized deliberately constrain input, so validate before conversion.
+static double _paramToNormalized(int instanceId, int paramIdx, double value)
 {
-  IPlugWasmDSP* pInstance = GetInstance(instanceId);
-
-  if (!pInstance || paramIdx < 0 || paramIdx >= pInstance->NParams())
-    return false;
-
-  const IParam* pParam = pInstance->GetParam(paramIdx);
-  return SetParamNormalizedAndEcho(pInstance, paramIdx, pParam->ToNormalized(pParam->StringToValue(str.c_str())));
-}
-
-static double _paramToNormalized(int instanceId, int paramIdx, double nonNormalizedValue)
-{
-  IPlugWasmDSP* pInstance = GetInstance(instanceId);
-
+  auto* pInstance = GetInstance(instanceId);
   if (!pInstance || paramIdx < 0 || paramIdx >= pInstance->NParams())
     return -1.;
 
-  return pInstance->GetParam(paramIdx)->ToNormalized(nonNormalizedValue);
+  const IParam* pParam = pInstance->GetParam(paramIdx);
+  if (!std::isfinite(value) || value < pParam->GetMin() || value > pParam->GetMax())
+    return -1.;
+
+  return pParam->ToNormalized(value);
+}
+
+static double _paramTextToNormalized(int instanceId, int paramIdx, std::string text)
+{
+  auto* pInstance = GetInstance(instanceId);
+  if (!pInstance || paramIdx < 0 || paramIdx >= pInstance->NParams() || text.empty() || text.find('\0') != std::string::npos)
+    return -1.;
+
+  const IParam* pParam = pInstance->GetParam(paramIdx);
+  double value = 0.;
+  if (!pParam->MapDisplayText(text.c_str(), &value))
+  {
+    if (pParam->Type() == IParam::kTypeEnum || pParam->Type() == IParam::kTypeBool)
+      return -1.;
+
+    char* end = nullptr;
+    value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str())
+      return -1.;
+
+    end += std::strspn(end, " \t\r\n");
+    if (*end && std::strcmp(end, pParam->GetLabel()) != 0)
+      return -1.;
+    if (pParam->GetNegateDisplay())
+      value = -value;
+  }
+  return _paramToNormalized(instanceId, paramIdx, value);
 }
 
 static bool _resetParam(int instanceId, int paramIdx)
@@ -786,7 +811,7 @@ EMSCRIPTEN_BINDINGS(IPlugWasmDSP) {
 #ifdef IPLUG_WEBMCP
   // Agent bridge (WebMCP)
   function("setParamNormalized", &_setParamNormalized);
-  function("setParamFromString", &_setParamFromString);
+  function("paramTextToNormalized", &_paramTextToNormalized);
   function("paramToNormalized", &_paramToNormalized);
   function("resetParam", &_resetParam);
   function("getParamDisplay", &_getParamDisplay);

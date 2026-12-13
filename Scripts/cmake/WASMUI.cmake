@@ -88,7 +88,17 @@ if(NOT TARGET iPlug2::WasmUI)
     string(APPEND WASM_UI_EXPORTS ",'_iplug_set_live_edit'")
   endif()
   if(IPLUG2_WASM_WEBMCP)
-    string(APPEND WASM_UI_EXPORTS ",'_iplug_webmcp_version','_iplug_webmcp_num_graphics','_iplug_webmcp_get_graphics','_iplug_webmcp_last_error','_iplug_webmcp_live_edit_available','_iplug_webmcp_get_ui_tree','_iplug_webmcp_get_control','_iplug_webmcp_set_control_value','_iplug_webmcp_set_control_default','_iplug_webmcp_set_control_hidden','_iplug_webmcp_set_control_disabled','_iplug_webmcp_set_control_text','_iplug_webmcp_set_control_prop','_iplug_webmcp_set_control_bounds','_iplug_webmcp_set_background_color','_iplug_webmcp_mouse','_iplug_webmcp_wheel','_iplug_webmcp_key','_iplug_webmcp_flush_draw'")
+    message(STATUS "WebMCP preview enabled: page scripts can control the plugin and read state. Keep this build local.")
+    set(WEBMCP_EXPORTS
+      version num_graphics get_graphics last_error
+      live_edit_available get_ui_tree get_control set_control_value
+      set_control_default set_control_hidden set_control_disabled set_control_text
+      set_control_prop set_control_bounds set_background_color mouse
+      wheel key flush_draw
+    )
+    foreach(name IN LISTS WEBMCP_EXPORTS)
+      string(APPEND WASM_UI_EXPORTS ",'_iplug_webmcp_${name}'")
+    endforeach()
   endif()
   set(WASM_UI_OPT)
   if(IPLUG2_WASM_UI_OPTIMIZATION)
@@ -100,12 +110,18 @@ if(NOT TARGET iPlug2::WasmUI)
   # - BINARYEN_ASYNC_COMPILATION=1: Async compilation (can run on main thread)
   # - FORCE_FILESYSTEM=1: Enable IndexedDB filesystem
   # - USE_WEBGL2=0, FULL_ES3=1: WebGL/GLES configuration for NanoVG
+  # Older SDKs expose the heap views automatically and warn on explicit exports.
+  set(WASM_UI_HEAP_EXPORTS ",'HEAPU8'")
+  if(EMSCRIPTEN_VERSION VERSION_LESS_EQUAL "3.1.44")
+    set(WASM_UI_HEAP_EXPORTS "")
+  endif()
+
   target_link_options(iPlug2::WasmUI INTERFACE
     ${WASM_UI_OPT}
     "SHELL:-s ALLOW_MEMORY_GROWTH=1"
     "--bind"
     "SHELL:-s EXPORTED_FUNCTIONS=[${WASM_UI_EXPORTS}]"
-    "SHELL:-s EXPORTED_RUNTIME_METHODS=['ccall','UTF8ToString','HEAPU8']"
+    "SHELL:-s EXPORTED_RUNTIME_METHODS=['ccall','UTF8ToString'${WASM_UI_HEAP_EXPORTS}]"
     "SHELL:-s BINARYEN_ASYNC_COMPILATION=1"
     "SHELL:-s FORCE_FILESYSTEM=1"
     "SHELL:-s ENVIRONMENT=web"

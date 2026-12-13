@@ -386,7 +386,7 @@ are serialized; read-only tools run immediately.
 | `get_events` | – | Buffered `iplug:live-edit:*`, `iplug:param-changed`, `iplug:audio-state` events (`since`, `types`, `clear`) |
 | `get_host_state`, `set_audio_enabled`, `configure_source` | host page | Footer state, audio start/stop, test signal (tone/noise/file, gain, frequencies) |
 | `get_parameters` | DSP | Index, name, label, group, type, range, step, native `value`, `normalizedValue`, `display`, enum `displayTexts` |
-| `set_parameter`, `set_parameters` | DSP | Exactly one of `normalized` (0–1), `value` (native units) or `text` (display string) per entry; batches are all-or-nothing; returns the quantized result |
+| `set_parameter`, `set_parameters` | DSP | Exactly one of `normalized` (0–1), `value` (native units) or `text` (exact display name or number with optional unit) per entry. Invalid or out-of-range entries reject the batch before applying changes. Returns the quantized result |
 | `reset_parameter` | DSP | One parameter or all of them |
 | `get_state`, `set_state` | DSP | Complete plugin state (`SerializeState`) as base64 |
 | `get_presets`, `restore_preset` | DSP | Factory presets |

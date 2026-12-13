@@ -34,12 +34,6 @@
 using namespace iplug;
 using namespace igraphics;
 
-extern std::vector<IGraphicsWeb*> gGraphicsInstances;
-
-// Canvas event entry points defined in IGraphicsWeb.cpp (CSS pixel coordinates)
-extern "C" void iGraphicsMouseCallback(void* pGraphics, int eventType, double x, double y, double dx, double dy, int buttons, int button, int shift, int ctrl, int alt);
-extern "C" void iGraphicsWheelCallback(void* pGraphics, double x, double y, double deltaY, int shift, int ctrl, int alt);
-
 static std::string sWebMCPJson;
 static std::string sWebMCPError;
 
@@ -226,7 +220,7 @@ int iplug_webmcp_mouse(void* pGraphics, int eventType, double lx, double ly, dou
     return Result(false, "Invalid graphics pointer or event type.");
 
   const double scale = pG->GetDrawScale();
-  iGraphicsMouseCallback(pG, eventType, lx * scale, ly * scale, ldx, ldy, buttons, button, shift, ctrl, alt);
+  iGraphicsMouseCallback(pG, eventType, lx * scale, ly * scale, ldx * scale, ldy * scale, buttons, button, shift, ctrl, alt);
   return 1;
 }
 
@@ -239,6 +233,7 @@ int iplug_webmcp_wheel(void* pGraphics, double lx, double ly, double deltaY, int
     return 0;
 
   const double scale = pG->GetDrawScale();
+  // WheelEvent.deltaY is a scroll amount, independent of the canvas scale.
   iGraphicsWheelCallback(pG, lx * scale, ly * scale, deltaY, shift, ctrl, alt);
   return 1;
 }
