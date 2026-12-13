@@ -107,7 +107,12 @@ patch_skia_for_arm64ec() {
     perl -pi -e "$ARM64EC_PERL" "$f"
     echo "Patched $f for ARM64EC"
   done
-  if ! grep -q "_M_ARM64EC" "$SKIA_SRC_DIR/include/private/base/SkFeatures.h"; then
+  # SkFeatures.h is in include/private/base up to m130, include/private later
+  local features
+  for features in "$SKIA_SRC_DIR"/include/private/{base/,}SkFeatures.h; do
+    [ -f "$features" ] && break
+  done
+  if ! grep -q "_M_ARM64EC" "$features"; then
     echo "Error: could not patch SkFeatures.h for ARM64EC"
     exit 1
   fi
