@@ -1059,11 +1059,34 @@ void IVSliderControlWithMarks::OnResize()
     mTrackBounds.Translate(shift, 0.f);
   else
     mTrackBounds.Translate(0.f, -shift);
+
+  // Shorten the track if needed, so that the labels at its ends, which are centred on them, fit inside the widget.
+  // The handle travels along the track, so it stays lined up with the marks
+  const int nLabels = NMarkLabels();
+
+  if (nLabels)
+  {
+    IRECT first, last;
+    g.MeasureText(mMarkStyle.labelText, GetMarkLabel(0), first);
+    g.MeasureText(mMarkStyle.labelText, GetMarkLabel(nLabels - 1), last);
+
+    if (mDirection == EDirection::Vertical)
+    {
+      mTrackBounds.B = std::min(mTrackBounds.B, mWidgetBounds.B - first.H() / 2.f);
+      mTrackBounds.T = std::max(mTrackBounds.T, mWidgetBounds.T + last.H() / 2.f);
+    }
+    else
+    {
+      mTrackBounds.L = std::max(mTrackBounds.L, mWidgetBounds.L + first.W() / 2.f);
+      mTrackBounds.R = std::min(mTrackBounds.R, mWidgetBounds.R - last.W() / 2.f);
+    }
+  }
 }
 
 IRECT IVSliderControlWithMarks::GetMarksTrackBounds() const
 {
-  const float halfWidth = std::max(mHandleSize, mTrackSize / 2.f);
+  // IVSliderControl::OnResize() makes the track mTrackSize either side of its centre line
+  const float halfWidth = std::max(mHandleSize, mTrackSize);
 
   if (mDirection == EDirection::Vertical)
     return mTrackBounds.GetMidHPadded(halfWidth);

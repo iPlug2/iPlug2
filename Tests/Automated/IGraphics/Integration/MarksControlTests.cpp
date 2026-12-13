@@ -324,6 +324,43 @@ TEST_CASE("IVSliderControlWithMarks: draws marks that line up with the handle po
   }
 }
 
+TEST_CASE("IVSliderControlWithMarks: wide end labels shorten the track so they are not clipped", "[integration][controls][marks][slider]")
+{
+  Fixture f;
+  const IRECT bounds(100, 50, 400, 110);
+  auto* pSlider = f.Attach(new IVSliderControlWithMarks(bounds, kGain, "", kPlainStyle, false, EDirection::Horizontal, DEFAULT_GEARING, 8.f, 2.f, false, 0.f, 0.f,
+                                                        {"Minimum", "Maximum"}, kRedMarks));
+  const IRECT track = pSlider->GetMarksTrackBounds();
+  const IRECT rMin = f.mUI->FindText("Minimum")->mBounds;
+  const IRECT rMax = f.mUI->FindText("Maximum")->mBounds;
+
+  REQUIRE(rMin.W() > 16.f); // wider than the handle
+  REQUIRE(bounds.Contains(rMin));
+  REQUIRE(bounds.Contains(rMax));
+  REQUIRE(rMin.MW() == Approx(track.L));
+  REQUIRE(rMax.MW() == Approx(track.R));
+  REQUIRE(BoundsOf(f.Marks()).L == Approx(track.L));
+  REQUIRE(BoundsOf(f.Marks()).R == Approx(track.R));
+
+  // The handle still reaches both ends of the marks
+  f.mUI->Click(bounds.L + 1.f, track.MH());
+  REQUIRE(pSlider->GetValue() == Approx(0.));
+  f.mUI->Click(bounds.R - 1.f, track.MH());
+  REQUIRE(pSlider->GetValue() == Approx(1.));
+}
+
+TEST_CASE("IVSliderControlWithMarks: marks clear a thick track with no handle", "[integration][controls][marks][slider]")
+{
+  Fixture f;
+  const IRECT bounds(100, 50, 180, 350);
+  auto* pSlider = f.Attach(new IVSliderControlWithMarks(bounds, kGain, "", kPlainStyle, false, EDirection::Vertical, DEFAULT_GEARING, 0.f, 8.f, false, 0.f, 0.f,
+                                                        {}, kRedMarks));
+  // The track is drawn mTrackSize either side of its centre line
+  const float cx = pSlider->GetMarksTrackBounds().MW();
+  for (auto& op : f.Marks())
+    REQUIRE((op.mBounds.R <= cx - 8.f || op.mBounds.L >= cx + 8.f));
+}
+
 TEST_CASE("IVSliderControlWithMarks: an action function overload works without a parameter", "[integration][controls][marks][slider]")
 {
   Fixture f;
