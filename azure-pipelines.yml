@@ -74,6 +74,7 @@ jobs:
 - template: Scripts/ci/build_projects.yml
   parameters:
     buildAllProjects: ${{parameters.buildAllProjects}}
+    buildSkia: ${{parameters.buildSkia}}
 
 # test_projects.yml
 # Tests each of the projects listed in projects.yml, for multiple platforms
