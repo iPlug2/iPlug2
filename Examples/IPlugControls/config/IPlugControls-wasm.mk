@@ -6,6 +6,9 @@ include ../../../common-wasm.mk
 
 SRC += $(PROJECT_ROOT)/IPlugControls.cpp
 
+# FFT library for the spectrum analyzers (DSP side only)
+WASM_DSP_SRC += $(WDL_PATH)/fft.c
+
 # DSP module flags
 WASM_DSP_CFLAGS +=
 
