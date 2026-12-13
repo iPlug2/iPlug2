@@ -345,7 +345,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
     auto stack = [vstack](int n, int idx, float w, float h) { return vstack(std::vector<float>(n, h), idx, w); };
 
     // Standard sizes, so that controls of the same kind look the same
-    const auto knob = fit(100.f, 130.f);
+    const auto knob = fit(150.f, 110.f);
     const float buttonW = 150.f, buttonH = 56.f;
 
     const IRECT styleEditorArea = b.GetFromBottom(150.f);
