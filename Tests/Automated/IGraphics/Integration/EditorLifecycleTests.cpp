@@ -327,6 +327,35 @@ TEST_CASE("Editor: a delegate that creates no graphics does not open", "[integra
   f.mDlg.CloseWindow();
 }
 
+TEST_CASE("Editor: a delegate that creates no graphics does not open after an earlier open", "[integration][lifecycle]")
+{
+  Fixture f;
+  f.mDlg.OpenUI();
+  f.mDlg.CloseUI();
+  f.mDlg.SetMakeGraphicsFunc(nullptr);
+
+  REQUIRE(f.mDlg.OpenWindow(nullptr) == nullptr);
+  REQUIRE(f.mDlg.GetUI() == nullptr);
+  f.mDlg.CloseWindow();
+}
+
+TEST_CASE("Editor: a delegate that creates no graphics does not open after restoring the editor size", "[integration][lifecycle][state]")
+{
+  Fixture f;
+  IByteChunk chunk;
+  const int w = 640, h = 480;
+  const float scale = 2.f;
+  chunk.Put(&w);
+  chunk.Put(&h);
+  chunk.Put(&scale);
+  f.mDlg.UnserializeEditorSize(chunk, 0);
+  f.mDlg.SetMakeGraphicsFunc(nullptr);
+
+  REQUIRE(f.mDlg.OpenWindow(nullptr) == nullptr);
+  REQUIRE(f.mDlg.GetUI() == nullptr);
+  f.mDlg.CloseWindow();
+}
+
 TEST_CASE("Editor: a delegate with no layout function opens an empty UI", "[integration][lifecycle]")
 {
   TestEditorDelegate dlg {0, 200, 100};
