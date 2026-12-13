@@ -62,6 +62,10 @@ if(NOT TARGET iPlug2::WasmDSP)
     NDEBUG=1
   )
 
+  if(IPLUG2_WASM_WEBMCP)
+    target_compile_definitions(iPlug2::WasmDSP INTERFACE IPLUG_WEBMCP=1)
+  endif()
+
   # Minimal exports - JS calls via emscripten bindings
   set(WASM_DSP_EXPORTS "'_malloc','_free'")
 

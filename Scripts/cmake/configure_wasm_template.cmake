@@ -110,5 +110,12 @@ foreach(_entry FONTS:fonts.js SVGS:svgs.js IMGS:imgs.js IMGS2X:imgs@2x.js)
   endif()
 endforeach()
 
+# Only development previews explicitly configured for WebMCP load the bridge.
+set(_webmcp_script "")
+if(IPLUG2_WASM_WEBMCP)
+  set(_webmcp_script [=[<script src="scripts/IPlugWasmWebMCP.js"></script>]=])
+endif()
+string(REPLACE "<!--WEBMCP-->" "${_webmcp_script}" TEMPLATE_CONTENT "${TEMPLATE_CONTENT}")
+
 # Write the configured file
 file(WRITE "${OUTPUT_FILE}" "${TEMPLATE_CONTENT}")
