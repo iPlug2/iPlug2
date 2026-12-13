@@ -73,11 +73,16 @@ ARM64EC_PERL='
 
 # SkTypeface_win.h forward-declares LOGFONT from UNICODE, which clashes with
 # windows.h in projects whose UNICODE setting differs (C2371 in iPlug2's VST3
-# targets). The prebuilt packages have always shipped with it commented out.
+# targets). Skia's own sources need the typedefs, so keep them only when Skia
+# itself is compiled (SKIA_IMPLEMENTATION); projects using the prebuilt headers
+# don't see them, as with the hand-edited header the packages used to ship.
 patch_skia_logfont() {
   local header="$SKIA_SRC_DIR/include/ports/SkTypeface_win.h"
-  perl -0pi -e 's{^#ifdef UNICODE\ntypedef struct tagLOGFONTW LOGFONTW;\ntypedef LOGFONTW LOGFONT;\n#else\ntypedef struct tagLOGFONTA LOGFONTA;\ntypedef LOGFONTA LOGFONT;\n#endif  // UNICODE\n}{join("", map { "//$_\n" } split /\n/, $&)}me' "$header"
-  if grep -q "^typedef LOGFONT" "$header"; then
+  if grep -q "iPlug2: LOGFONT" "$header"; then
+    return
+  fi
+  perl -0pi -e 's{^#ifdef UNICODE\ntypedef struct tagLOGFONTW LOGFONTW;\n.*?#endif  // UNICODE\n}{#if defined(SKIA_IMPLEMENTATION) && SKIA_IMPLEMENTATION  // iPlug2: LOGFONT\n$&#endif\n}ms' "$header"
+  if ! grep -q "iPlug2: LOGFONT" "$header"; then
     echo "Error: could not patch $header"
     exit 1
   fi
@@ -184,6 +189,7 @@ generate_build_files() {
     skia_use_dawn = false
     skia_use_direct3d = false
     skia_enable_svg = true
+    skia_use_partition_alloc = false
     skia_enable_skottie = true
     skia_enable_pdf = false
     skia_enable_gpu = true
