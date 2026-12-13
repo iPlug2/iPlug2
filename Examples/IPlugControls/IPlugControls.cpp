@@ -83,6 +83,13 @@ public:
     return AddItem(pControl, place, ctrlTag, group);
   }
 
+  void Draw(IGraphics& g) override
+  {
+    // A card behind each cell. The page is drawn before its children, so the cards are underneath
+    for (auto& r : mCellRects)
+      g.FillRoundRect(COLOR_BLACK.WithOpacity(0.07f), r, 6.f);
+  }
+
   /** Set the tooltip of the control added last */
   void Tip(const char* tooltip)
   {
@@ -91,7 +98,8 @@ public:
   }
 
 private:
-  static constexpr float kCellPadding = 5.f;
+  static constexpr float kCellGap = 4.f;
+  static constexpr float kCellPadding = 6.f;
   static constexpr float kTitleHeight = 20.f;
 
   struct CellInfo
@@ -134,12 +142,14 @@ private:
 
     const IRECT grid = bounds.GetPadded(-static_cast<float>(GetPadding()));
 
+    mCellRects.clear();
+    for (auto& c : mCells)
+      mCellRects.push_back(CellRect(grid, c));
+
     for (auto& item : mItems)
     {
       const CellInfo& c = mCells[item.cellIdx];
-      const IRECT first = grid.GetGridCell(c.row, c.col, mNRows, mNCols);
-      const IRECT last = grid.GetGridCell(c.row + c.rowSpan - 1, c.col + c.colSpan - 1, mNRows, mNCols);
-      const IRECT cell = first.Union(last).GetPadded(-kCellPadding);
+      const IRECT cell = mCellRects[item.cellIdx].GetPadded(-kCellPadding);
 
       if (!item.place)
         item.pControl->SetTargetAndDrawRECTs(cell.GetFromTop(kTitleHeight));
@@ -148,10 +158,59 @@ private:
     }
   }
 
+  IRECT CellRect(const IRECT& grid, const CellInfo& c) const
+  {
+    const IRECT first = grid.GetGridCell(c.row, c.col, mNRows, mNCols);
+    const IRECT last = grid.GetGridCell(c.row + c.rowSpan - 1, c.col + c.colSpan - 1, mNRows, mNCols);
+    return first.Union(last).GetPadded(-kCellGap);
+  }
+
   int mNRows, mNCols;
+  std::vector<IRECT> mCellRects;
   std::vector<bool> mOccupied;
   std::vector<CellInfo> mCells;
   std::vector<Item> mItems;
+};
+
+/** A checkbox with its label on the right, for the style editor */
+class CheckBox : public IControl
+{
+public:
+  CheckBox(const IRECT& bounds, const char* label, IActionFunction actionFunc, bool on = false)
+  : IControl(bounds, kNoParameter, actionFunc)
+  , mLabel(label)
+  {
+    SetValue(on ? 1. : 0.);
+  }
+
+  void Draw(IGraphics& g) override
+  {
+    if (mMouseIsOver)
+      g.FillRoundRect(COLOR_BLACK.WithOpacity(0.08f), mRECT, 3.f);
+
+    const IRECT box = GetBox();
+    g.FillRoundRect(GetValue() > 0.5 ? COLOR_DARK_GRAY : COLOR_WHITE, box, 2.f);
+    g.DrawRoundRect(COLOR_DARK_GRAY, box, 2.f);
+
+    if (GetValue() > 0.5)
+    {
+      g.DrawLine(COLOR_WHITE, box.L + 3.f, box.MH(), box.MW() - 1.f, box.B - 3.f, nullptr, 2.f);
+      g.DrawLine(COLOR_WHITE, box.MW() - 1.f, box.B - 3.f, box.R - 3.f, box.T + 3.f, nullptr, 2.f);
+    }
+
+    g.DrawText(IText(13.f, EAlign::Near), mLabel.Get(), mRECT.GetReducedFromLeft(box.R - mRECT.L + 6.f));
+  }
+
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override
+  {
+    SetValue(GetValue() > 0.5 ? 0. : 1.);
+    SetDirty(true);
+  }
+
+private:
+  IRECT GetBox() const { return mRECT.GetFromLeft(mRECT.H()).GetCentredInside(14.f); }
+
+  WDL_String mLabel;
 };
 
 /** Group for all the vector controls on the pages, so that the style editor can change them */
@@ -270,6 +329,24 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
     auto rows = [](int n, int idx) { return [n, idx](const IRECT& r) { return r.SubRectVertical(n, idx); }; };
     auto centred = [](float w, float h) { return [w, h](const IRECT& r) { return r.GetCentredInside(w, h); }; };
     auto rowCentred = [](int n, int idx, float h) { return [n, idx, h](const IRECT& r) { return r.SubRectVertical(n, idx).GetMidVPadded(h / 2.f); }; };
+    // A fixed size, centred in the cell and shrunk if the cell is smaller
+    auto fit = [](float w, float h) { return [w, h](const IRECT& r) { return r.GetCentredInside(std::min(w, r.W()), std::min(h, r.H())); }; };
+    // Item idx of a column of items with the given heights, centred in the cell as a block
+    auto vstack = [](std::vector<float> heights, int idx, float w, float gap = 10.f) {
+      return [heights, idx, w, gap](const IRECT& r) {
+        float total = gap * (heights.size() - 1);
+        for (auto h : heights) total += h;
+        float y = r.MH() - total / 2.f;
+        for (int i = 0; i < idx; i++) y += heights[i] + gap;
+        const float halfW = std::min(w, r.W()) / 2.f;
+        return IRECT(r.MW() - halfW, y, r.MW() + halfW, y + heights[idx]);
+      };
+    };
+    auto stack = [vstack](int n, int idx, float w, float h) { return vstack(std::vector<float>(n, h), idx, w); };
+
+    // Standard sizes, so that controls of the same kind look the same
+    const auto knob = fit(100.f, 130.f);
+    const float buttonW = 150.f, buttonH = 56.f;
 
     const IRECT styleEditorArea = b.GetFromBottom(150.f);
     const IRECT pagesArea = b.GetReducedFromBottom(155.f);
@@ -278,58 +355,59 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
 
     auto* pKnobsPage = new GridPage(3, 5, [=](GridPage& p) {
       p.Cell();
-      p.Add(new IVKnobControl(IRECT(), kParamGain, "IVKnobControl", style, true), GridPage::Fill, kNoTag, kVGroup);
+      p.Add(new IVKnobControl(IRECT(), kParamGain, "IVKnobControl", style, true), knob, kNoTag, kVGroup);
       p.Tip("IVKnobControl: a vector knob. Drag to change, double-click to reset, click the value to type one");
 
       p.Cell();
+      // The marks take up some of the bounds, so this one is bigger to draw the knob at the same size
       p.Add(new IVKnobControlWithMarks(IRECT(), kParamGain, "IVKnobControlWithMarks", style, true, false, -135.f, 135.f, -135.f,
                                        EDirection::Vertical, DEFAULT_GEARING, 2.f, {"0", "25", "50", "75", "100"},
-                                       DEFAULT_MARK_STYLE.WithNumMajor(5).WithNumMinor(4)), GridPage::Fill, kNoTag, kVGroup);
+                                       DEFAULT_MARK_STYLE.WithNumMajor(5).WithNumMinor(4)), fit(190.f, 170.f), kNoTag, kVGroup);
       p.Tip("IVKnobControlWithMarks: an IVKnobControl with tick marks and labels around its arc");
+
+      p.Cell();
+      p.Add(new IVKnobControl(IRECT(), kParamFreq1, "IVKnobControl Bipolar", style, true, false, -135.f, 135.f, 0.f), knob, kNoTag, kVGroup);
+      p.Tip("IVKnobControl with its anchor at 12 o'clock, for bipolar values");
 
       p.Cell(nullptr, 1, 2);
       p.Add(new IVSliderControl(IRECT(), kParamGain, "IVSliderControl", style.WithRoundness(1.f), true, EDirection::Vertical,
-                                DEFAULT_GEARING, 6.f, 6.f, true), GridPage::Fill, kNoTag, kVGroup);
+                                DEFAULT_GEARING, 6.f, 6.f, true), fit(100.f, 300.f), kNoTag, kVGroup);
       p.Tip("IVSliderControl: a vector slider, here with the handle inside a thick track");
 
       p.Cell(nullptr, 1, 2);
       p.Add(new IVSliderControlWithMarks(IRECT(), kParamGain, "IVSliderControlWithMarks", style, true, EDirection::Vertical,
                                          DEFAULT_GEARING, 8.f, 2.f, false, 0.f, 0.f, {"0", "25", "50", "75", "100"},
-                                         DEFAULT_MARK_STYLE.WithNumMajor(5).WithNumMinor(4)), GridPage::Fill, kNoTag, kVGroup);
+                                         DEFAULT_MARK_STYLE.WithNumMajor(5).WithNumMinor(4)), fit(140.f, 300.f), kNoTag, kVGroup);
       p.Tip("IVSliderControlWithMarks: an IVSliderControl with tick marks and labels beside its track");
 
       p.Cell();
-      p.Add(new IVXYPadControl(IRECT(), {kParamFreq1, kParamFreq2}, "IVXYPadControl", style), GridPage::Fill, kNoTag, kVGroup);
+      p.Add(new IVXYPadControl(IRECT(), {kParamFreq1, kParamFreq2}, "IVXYPadControl", style), fit(150.f, 150.f), kNoTag, kVGroup);
       p.Tip("IVXYPadControl: controls two parameters at once, Freq 1 on X and Freq 2 on Y");
 
       p.Cell();
-      p.Add(new IVMultiSliderControl<4>(IRECT(), "IVMultiSliderControl", style), GridPage::Fill, kNoTag, kVGroup);
+      p.Add(new IVMultiSliderControl<4>(IRECT(), "IVMultiSliderControl", style), fit(150.f, 150.f), kNoTag, kVGroup);
       p.Tip("IVMultiSliderControl: a row of sliders not linked to parameters. Drag across them to draw values");
 
       p.Cell();
-      p.Add(new IVKnobControl(IRECT(), kParamFreq1, "IVKnobControl Bipolar", style, true, false, -135.f, 135.f, 0.f), GridPage::Fill, kNoTag, kVGroup);
-      p.Tip("IVKnobControl with its anchor at 12 o'clock, for bipolar values. The value is shown inside the knob");
-
-      p.Cell();
-      p.Add(new IVRangeSliderControl(IRECT(), {kParamFreq1, kParamFreq2}, "IVRangeSliderControl", style, EDirection::Vertical, false, 8.f, 2.f), GridPage::Fill, kNoTag, kVGroup);
+      p.Add(new IVRangeSliderControl(IRECT(), {kParamFreq1, kParamFreq2}, "IVRangeSliderControl", style, EDirection::Vertical, false, 8.f, 2.f), fit(100.f, 150.f), kNoTag, kVGroup);
       p.Tip("IVRangeSliderControl: a slider with a handle for each of two parameters (Freq 1 and Freq 2)");
 
       p.Cell(nullptr, 2);
-      p.Add(new IVSliderControl(IRECT(), kParamGain, "IVSliderControl Horizontal", style, true, EDirection::Horizontal), rows(2, 0), kNoTag, kVGroup);
+      p.Add(new IVSliderControl(IRECT(), kParamGain, "IVSliderControl Horizontal", style, true, EDirection::Horizontal), vstack({74.f, 84.f}, 0, 340.f, 4.f), kNoTag, kVGroup);
       p.Tip("IVSliderControl, horizontal");
       p.Add(new IVSliderControlWithMarks(IRECT(), kParamGain, "IVSliderControlWithMarks Horizontal", style, false, EDirection::Horizontal,
                                          DEFAULT_GEARING, 8.f, 2.f, false, 0.f, 0.f, {"0", "50", "100"},
-                                         DEFAULT_MARK_STYLE.WithNumMajor(3).WithNumMinor(4)), rows(2, 1), kNoTag, kVGroup);
+                                         DEFAULT_MARK_STYLE.WithNumMajor(3).WithNumMinor(4)), vstack({74.f, 84.f}, 1, 340.f, 4.f), kNoTag, kVGroup);
       p.Tip("IVSliderControlWithMarks, horizontal");
 
       p.Cell(nullptr, 2);
-      p.Add(new IVRangeSliderControl(IRECT(), {kParamFreq1, kParamFreq2}, "IVRangeSliderControl Horizontal", style, EDirection::Horizontal, true, 8.f, 2.f), rows(2, 0), kNoTag, kVGroup);
+      p.Add(new IVRangeSliderControl(IRECT(), {kParamFreq1, kParamFreq2}, "IVRangeSliderControl Horizontal", style, EDirection::Horizontal, true, 8.f, 2.f), fit(340.f, 50.f), kNoTag, kVGroup);
       p.Tip("IVRangeSliderControl, horizontal, drawing only the handles");
-      p.Add(new IVNumberBoxControl(IRECT(), kParamGain, nullptr, "IVNumberBoxControl", style, true, 50.f, 1.f, 100.f, "%0.0f", false), rows(2, 1), kNoTag, kVGroup);
-      p.Tip("IVNumberBoxControl: drag the box, use the +/- buttons, or double-click to type a value");
 
       p.Cell();
-      p.Add(new IVNumberBoxControl(IRECT(), kParamFreq1, nullptr, "IVNumberBoxControl", style, false, 0.5, 0.001, 10., "%0.2f"), rows(2, 0), kNoTag, kVGroup);
+      p.Add(new IVNumberBoxControl(IRECT(), kParamGain, nullptr, "IVNumberBoxControl", style, true, 50.f, 1.f, 100.f, "%0.0f", false), stack(2, 0, buttonW, buttonH), kNoTag, kVGroup);
+      p.Tip("IVNumberBoxControl: drag the box, use the +/- buttons, or double-click to type a value");
+      p.Add(new IVNumberBoxControl(IRECT(), kParamFreq1, nullptr, "IVNumberBoxControl", style, false, 0.5, 0.001, 10., "%0.2f"), stack(2, 1, buttonW, buttonH), kNoTag, kVGroup);
       p.Tip("IVNumberBoxControl without buttons, showing a fractional value");
     });
 
@@ -346,11 +424,11 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       };
 
       p.Cell();
-      p.Add(new IVButtonControl(IRECT(), messageBoxAction, "IVButtonControl", style, false), rows(3, 0), kNoTag, kVGroup);
+      p.Add(new IVButtonControl(IRECT(), messageBoxAction, "IVButtonControl", style, false), vstack({buttonH, 40.f, 24.f}, 0, buttonW), kNoTag, kVGroup);
       p.Tip("IVButtonControl: a momentary button with its label outside. Opens a message box");
-      p.Add(new IVButtonControl(IRECT(), messageBoxAction, "Label in button", style, true), rows(3, 1), kNoTag, kVGroup);
+      p.Add(new IVButtonControl(IRECT(), messageBoxAction, "Label in button", style, true), vstack({buttonH, 40.f, 24.f}, 1, buttonW), kNoTag, kVGroup);
       p.Tip("IVButtonControl with its label drawn inside the button");
-      p.Add(new ITextControl(IRECT(), "Result...", DEFAULT_TEXT, COLOR_LIGHT_GRAY), rowCentred(3, 2, 20.f), kCtrlTagDialogResult);
+      p.Add(new ITextControl(IRECT(), "Result...", DEFAULT_TEXT, COLOR_LIGHT_GRAY), vstack({buttonH, 40.f, 24.f}, 2, buttonW), kCtrlTagDialogResult);
       p.Tip("ITextControl showing which message box button was pressed");
 
       p.Cell();
@@ -364,50 +442,50 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
         float x, y;
         pGraphics->GetMouseDownPoint(x, y);
         pGraphics->CreatePopupMenu(*pCaller, menu, x, y);
-      }, "IVButtonControl + menu", style.WithValueText(IText(24.f, EVAlign::Middle)), false, true), rows(2, 0), kNoTag, kVGroup)
+      }, "IVButtonControl + menu", style.WithValueText(IText(24.f, EVAlign::Middle)), false, true), stack(2, 0, buttonW, buttonH), kNoTag, kVGroup)
       ->As<IVButtonControl>()->SetValueStr("one");
       p.Tip("IVButtonControl that opens an IPopupMenu and shows the chosen item");
-      p.Add(new IVMenuButtonControl(IRECT(), kParamMode, "IVMenuButtonControl", style), rows(2, 1), kNoTag, kVGroup);
+      p.Add(new IVMenuButtonControl(IRECT(), kParamMode, "IVMenuButtonControl", style), stack(2, 1, buttonW, buttonH), kNoTag, kVGroup);
       p.Tip("IVMenuButtonControl: shows an enum parameter and opens a menu of its values");
 
       p.Cell();
-      p.Add(new IVSwitchControl(IRECT(), kParamMode, "IVSwitchControl", style.WithValueText(IText(24.f, EAlign::Center))), rows(2, 0), kNoTag, kVGroup);
+      p.Add(new IVSwitchControl(IRECT(), kParamMode, "IVSwitchControl", style.WithValueText(IText(24.f, EAlign::Center))), stack(2, 0, buttonW, buttonH), kNoTag, kVGroup);
       p.Tip("IVSwitchControl: steps through the values of an enum parameter on each click");
-      p.Add(new IVToggleControl(IRECT(), SplashClickActionFunc, "IVToggleControl", style.WithValueText(forkAwesomeText), "", ICON_FK_CHECK), rows(2, 1), kNoTag, kVGroup);
+      p.Add(new IVToggleControl(IRECT(), SplashClickActionFunc, "IVToggleControl", style.WithValueText(forkAwesomeText), "", ICON_FK_CHECK), stack(2, 1, buttonW, buttonH), kNoTag, kVGroup);
       p.Tip("IVToggleControl: a two-state button, here with an icon font for the on state");
 
       p.Cell();
-      p.Add(new IVSlideSwitchControl(IRECT(), kParamMode, "IVSlideSwitchControl", style, true), rows(2, 0), kNoTag, kVGroup);
+      p.Add(new IVSlideSwitchControl(IRECT(), kParamMode, "IVSlideSwitchControl", style, true), stack(2, 0, buttonW, buttonH), kNoTag, kVGroup);
       p.Tip("IVSlideSwitchControl linked to an enum parameter, with the value in the handle");
-      p.Add(new IVSlideSwitchControl(IRECT(), SplashClickActionFunc, "IVSlideSwitchControl", style, false), rows(2, 1), kNoTag, kVGroup);
+      p.Add(new IVSlideSwitchControl(IRECT(), SplashClickActionFunc, "IVSlideSwitchControl", style, false), stack(2, 1, buttonW, buttonH), kNoTag, kVGroup);
       p.Tip("IVSlideSwitchControl with two states and no parameter");
 
       p.Cell(nullptr, 1, 2);
       p.Add(new IVRadioButtonControl(IRECT(), kParamMode, {"one", "two", "three", "four"}, "IVRadioButtonControl", style,
-                                     EVShape::Ellipse, EDirection::Vertical, 10.f), GridPage::Fill, kNoTag, kVGroup);
+                                     EVShape::Ellipse, EDirection::Vertical, 10.f), fit(buttonW, 200.f), kNoTag, kVGroup);
       p.Tip("IVRadioButtonControl: picks one value of an enum parameter");
 
       p.Cell(nullptr, 2);
       p.Add(new IVTabSwitchControl(IRECT(), SplashClickActionFunc, {ICON_FAU_FILTER_LOWPASS, ICON_FAU_FILTER_BANDPASS, ICON_FAU_FILTER_HIGHPASS},
-                                   "IVTabSwitchControl", style.WithValueText(fontaudioText), EVShape::EndsRounded), rows(2, 0), kNoTag, kVGroup);
+                                   "IVTabSwitchControl", style.WithValueText(fontaudioText), EVShape::EndsRounded), stack(2, 0, 340.f, 70.f), kNoTag, kVGroup);
       p.Tip("IVTabSwitchControl: a row of exclusive buttons, here labelled with icon font glyphs");
-      p.Add(new IVTabSwitchControl(IRECT(), kParamMode, {}, "IVTabSwitchControl linked to a parameter", style, EVShape::AllRounded), rows(2, 1), kNoTag, kVGroup);
+      p.Add(new IVTabSwitchControl(IRECT(), kParamMode, {}, "IVTabSwitchControl linked to a parameter", style, EVShape::AllRounded), stack(2, 1, 340.f, 70.f), kNoTag, kVGroup);
       p.Tip("IVTabSwitchControl linked to an enum parameter, which supplies the tab labels");
 
       p.Cell(nullptr, 2);
       p.Add(new IVRadioButtonControl(IRECT(), kParamMode, {"one", "two", "three", "four"}, "IVRadioButtonControl Horizontal", style,
-                                     EVShape::Rectangle, EDirection::Horizontal, 10.f), rows(2, 0), kNoTag, kVGroup);
+                                     EVShape::Rectangle, EDirection::Horizontal, 10.f), fit(340.f, 50.f), kNoTag, kVGroup);
       p.Tip("IVRadioButtonControl laid out horizontally, with rectangular buttons");
 
       p.Cell(nullptr, 3);
-      p.Add(new IVMultiToggleControl<16>(IRECT(), "IVMultiToggleControl", style, EDirection::Vertical), GridPage::Fill, kNoTag, kVGroup);
+      p.Add(new IVMultiToggleControl<16>(IRECT(), "IVMultiToggleControl", style, EDirection::Vertical), fit(540.f, 100.f), kNoTag, kVGroup);
       p.Tip("IVMultiToggleControl: a row of toggles, e.g. for a step sequencer. Click or drag to set steps");
 
       p.Cell(nullptr, 2);
       p.Add(new IVColorSwatchControl(IRECT(), "IVColorSwatchControl", [](int, IColor){}, style,
-                                     IVColorSwatchControl::ECellLayout::kHorizontal, {kX1, kX2, kX3}, {"", "", ""}), rows(2, 0), kNoTag, kVGroup);
+                                     IVColorSwatchControl::ECellLayout::kHorizontal, {kX1, kX2, kX3}, {"", "", ""}), vstack({50.f, 100.f}, 0, 340.f), kNoTag, kVGroup);
       p.Tip("IVColorSwatchControl: click a swatch to pick a color");
-      p.Add(new IVColorSwatchControl(IRECT(), "IVColorSwatchControl Grid", [](int, IColor){}, style), rows(2, 1), kNoTag, kVGroup);
+      p.Add(new IVColorSwatchControl(IRECT(), "IVColorSwatchControl Grid", [](int, IColor){}, style), vstack({50.f, 100.f}, 1, 340.f), kNoTag, kVGroup);
       p.Tip("IVColorSwatchControl showing every color of an IVStyle in a grid");
     });
 
@@ -415,15 +493,15 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
 
     auto* pMetersPage = new GridPage(3, 5, [=](GridPage& p) {
       p.Cell();
-      p.Add(new IVMeterControl<2>(IRECT(), "IVMeterControl - Lin", meterStyle, EDirection::Vertical, {"L", "R"}), GridPage::Fill, kCtrlTagMeter, kVGroup);
+      p.Add(new IVMeterControl<2>(IRECT(), "IVMeterControl - Lin", meterStyle, EDirection::Vertical, {"L", "R"}), fit(140.f, 1000.f), kCtrlTagMeter, kVGroup);
       p.Tip("IVMeterControl: a peak meter with a linear scale, fed by an IPeakSender");
 
       p.Cell();
-      p.Add(new IVPeakAvgMeterControl<2>(IRECT(), "IVPeakAvgMeterControl - Log", meterStyle), GridPage::Fill, kCtrlTagPeakAvgMeter, kVGroup);
+      p.Add(new IVPeakAvgMeterControl<2>(IRECT(), "IVPeakAvgMeterControl - Log", meterStyle), fit(140.f, 1000.f), kCtrlTagPeakAvgMeter, kVGroup);
       p.Tip("IVPeakAvgMeterControl: peak and average (RMS) levels on a dB scale, fed by an IPeakAvgSender");
 
       p.Cell();
-      p.Add(new IVLEDMeterControl<2>(IRECT(), "IVLEDMeterControl", style, EDirection::Vertical, {"L", "R"}), GridPage::Fill, kCtrlTagLEDMeter, kVGroup);
+      p.Add(new IVLEDMeterControl<2>(IRECT(), "IVLEDMeterControl", style, EDirection::Vertical, {"L", "R"}), fit(140.f, 1000.f), kCtrlTagLEDMeter, kVGroup);
       p.Tip("IVLEDMeterControl: an IVPeakAvgMeterControl drawn as colored LED segments");
 
       p.Cell(nullptr, 2);
@@ -449,16 +527,16 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       p.Tip("IVPlotControl: plots functions of x, here sine, cosine and a step");
 
       p.Cell("ILEDControl");
-      p.Add(new ILEDControl(IRECT(), COLOR_RED), [](const IRECT& r) { return r.SubRectVertical(3, 0).SubRectHorizontal(3, 0).GetCentredInside(20.f); }, kCtrlTagRedLED);
+      p.Add(new ILEDControl(IRECT(), COLOR_RED), [=](const IRECT& r) { return vstack({20.f, 20.f}, 0, 150.f, 20.f)(r).SubRectHorizontal(3, 0).GetCentredInside(20.f); }, kCtrlTagRedLED);
       p.Tip("ILEDControl: lights when the left LFO is positive");
-      p.Add(new ILEDControl(IRECT(), COLOR_GREEN), [](const IRECT& r) { return r.SubRectVertical(3, 0).SubRectHorizontal(3, 1).GetCentredInside(20.f); }, kCtrlTagGreenLED);
+      p.Add(new ILEDControl(IRECT(), COLOR_GREEN), [=](const IRECT& r) { return vstack({20.f, 20.f}, 0, 150.f, 20.f)(r).SubRectHorizontal(3, 1).GetCentredInside(20.f); }, kCtrlTagGreenLED);
       p.Tip("ILEDControl: lights when the left LFO is negative");
-      p.Add(new ILEDControl(IRECT(), 0.5f), [](const IRECT& r) { return r.SubRectVertical(3, 0).SubRectHorizontal(3, 2).GetCentredInside(20.f); }, kCtrlTagBlueLED);
+      p.Add(new ILEDControl(IRECT(), 0.5f), [=](const IRECT& r) { return vstack({20.f, 20.f}, 0, 150.f, 20.f)(r).SubRectHorizontal(3, 2).GetCentredInside(20.f); }, kCtrlTagBlueLED);
       p.Tip("ILEDControl with a hue: flashes and decays on MIDI note on");
-      p.Add(new ITextControl(IRECT(), "Blue flashes on MIDI note on", IText(11.f)), rowCentred(3, 1, 20.f));
+      p.Add(new ITextControl(IRECT(), "Blue flashes on MIDI note on", IText(11.f)), vstack({20.f, 20.f}, 1, 200.f, 20.f));
 
       p.Cell("IRTTextControl");
-      p.Add(new IRTTextControl<1, float>(IRECT(), "Output: %0.2f", ":", "IRTTextControl"), rowCentred(3, 0, 30.f), kCtrlTagRTText);
+      p.Add(new IRTTextControl<1, float>(IRECT(), "Output: %0.2f", ":", "IRTTextControl"), fit(200.f, 30.f), kCtrlTagRTText);
       p.Tip("IRTTextControl: text formatted from values sent by the audio thread with an ISender");
     });
 
@@ -507,13 +585,13 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
 
       p.Cell("IRadialMarksControl");
       // Marks go behind the knob, so are attached first
-      p.Add(new IRadialMarksControl(IRECT(), {"0", "50", "100"}, DEFAULT_MARK_STYLE.WithNumMajor(3).WithNumMinor(4)), centred(110.f, 110.f));
+      p.Add(new IRadialMarksControl(IRECT(), {"0", "50", "100"}, DEFAULT_MARK_STYLE.WithNumMajor(3).WithNumMinor(4)), centred(130.f, 130.f));
       p.Tip("IRadialMarksControl: draws marks and labels around a knob it sits behind");
-      p.Add(new ISVGKnobControl(IRECT(), knobSVG, kParamGain), centred(70.f, 70.f));
+      p.Add(new ISVGKnobControl(IRECT(), knobSVG, kParamGain), centred(90.f, 90.f));
       p.Tip("ISVGKnobControl inside an IRadialMarksControl");
 
       p.Cell("ISVGKnobControl");
-      p.Add(new ISVGKnobControl(IRECT(), knobSVG, kParamGain), centred(100.f, 100.f));
+      p.Add(new ISVGKnobControl(IRECT(), knobSVG, kParamGain), centred(90.f, 90.f));
       p.Tip("ISVGKnobControl: a knob drawn by rotating an SVG");
 
       p.Cell("ISVGSliderControl");
@@ -528,7 +606,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       p.Tip("ISVGSliderControl inside an ILinearMarksControl");
 
       p.Cell("ISVGSliderControl Horizontal", 2);
-      p.Add(new ISVGSliderControl(IRECT(), hsliderHandleSVG, hsliderTrackSVG, kParamGain, EDirection::Horizontal), rowCentred(2, 0, 30.f));
+      p.Add(new ISVGSliderControl(IRECT(), hsliderHandleSVG, hsliderTrackSVG, kParamGain, EDirection::Horizontal), fit(300.f, 30.f));
       p.Tip("ISVGSliderControl, horizontal");
 
       p.Cell("ISVGButton / ISVGToggle");
@@ -543,29 +621,29 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       p.Tip("ISVGSwitchControl: steps through a list of SVGs on each click");
 
       p.Cell("ISVGControl");
-      p.Add(new ISVGControl(IRECT(), knobSVG), centred(100.f, 100.f));
+      p.Add(new ISVGControl(IRECT(), knobSVG), centred(90.f, 90.f));
       p.Tip("ISVGControl: draws an SVG");
     });
 
 #pragma mark Text page -
 
-    auto* pTextPage = new GridPage(3, 5, [=](GridPage& p) {
+    auto* pTextPage = new GridPage(2, 5, [=](GridPage& p) {
       p.Cell("ITextControl");
-      p.Add(new ITextControl(IRECT(), "Near", DEFAULT_TEXT.WithAlign(EAlign::Near), COLOR_LIGHT_GRAY), rowCentred(4, 0, 20.f));
+      p.Add(new ITextControl(IRECT(), "Near", DEFAULT_TEXT.WithAlign(EAlign::Near), COLOR_LIGHT_GRAY), stack(4, 0, 160.f, 24.f));
       p.Tip("ITextControl with near (left) alignment");
-      p.Add(new ITextControl(IRECT(), "Center", DEFAULT_TEXT, COLOR_LIGHT_GRAY), rowCentred(4, 1, 20.f));
+      p.Add(new ITextControl(IRECT(), "Center", DEFAULT_TEXT, COLOR_LIGHT_GRAY), stack(4, 1, 160.f, 24.f));
       p.Tip("ITextControl with centred alignment");
-      p.Add(new ITextControl(IRECT(), "Far", DEFAULT_TEXT.WithAlign(EAlign::Far), COLOR_LIGHT_GRAY), rowCentred(4, 2, 20.f));
+      p.Add(new ITextControl(IRECT(), "Far", DEFAULT_TEXT.WithAlign(EAlign::Far), COLOR_LIGHT_GRAY), stack(4, 2, 160.f, 24.f));
       p.Tip("ITextControl with far (right) alignment");
-      p.Add(new ITextControl(IRECT(), "Colored", DEFAULT_TEXT.WithFGColor(COLOR_WHITE), COLOR_BLUE), rowCentred(4, 3, 20.f));
+      p.Add(new ITextControl(IRECT(), "Colored", DEFAULT_TEXT.WithFGColor(COLOR_WHITE), COLOR_BLUE), stack(4, 3, 160.f, 24.f));
       p.Tip("ITextControl with custom text and background colors");
 
       p.Cell("IURLControl");
-      p.Add(new IURLControl(IRECT(), "iplug2.github.io", "https://iplug2.github.io", DEFAULT_TEXT), rowCentred(3, 1, 20.f));
+      p.Add(new IURLControl(IRECT(), "iplug2.github.io", "https://iplug2.github.io", DEFAULT_TEXT), fit(160.f, 24.f));
       p.Tip("IURLControl: opens a URL in the browser when clicked");
 
       p.Cell("IEditableTextControl");
-      p.Add(new IEditableTextControl(IRECT(), "Click to edit", DEFAULT_TEXT), rowCentred(3, 1, 20.f));
+      p.Add(new IEditableTextControl(IRECT(), "Click to edit", DEFAULT_TEXT), fit(160.f, 24.f));
       p.Tip("IEditableTextControl: click to edit the text");
 
       p.Cell("ICaptionControl", 2);
@@ -576,7 +654,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
 
       p.Cell("IMultiLineTextControl", 2);
       p.Add(new IMultiLineTextControl(IRECT(), "IMultiLineTextControl wraps long strings of text onto several lines, "
-                                                "so that they fit inside the control's bounds.", DEFAULT_TEXT, COLOR_LIGHT_GRAY), GridPage::Fill);
+                                                "so that they fit inside the control's bounds.", DEFAULT_TEXT, COLOR_LIGHT_GRAY), fit(340.f, 120.f));
       p.Tip("IMultiLineTextControl: wraps text onto several lines");
 
       p.Cell("ITextToggleControl");
@@ -593,12 +671,12 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       p.Add(new IVLabelControl(IRECT(), "IVLabelControl"), rowCentred(3, 1, 30.f), kNoTag, kVGroup);
       p.Tip("IVLabelControl: a text label styled with an IVStyle, here with a drop shadow");
 
-      p.Cell("Fonts", 2);
-      p.Add(new ITextControl(IRECT(), "Roboto-Regular", IText(20.f, "Roboto-Regular")), rows(3, 0));
+      p.Cell("Fonts");
+      p.Add(new ITextControl(IRECT(), "Roboto-Regular", IText(20.f, "Roboto-Regular")), stack(3, 0, 1000.f, 40.f));
       p.Tip("Text in a TTF font loaded with LoadFont()");
-      p.Add(new ITextControl(IRECT(), ICON_FK_MUSIC " " ICON_FK_HEADPHONES " " ICON_FK_VOLUME_UP " " ICON_FK_SLIDERS, forkAwesomeText.WithSize(24.f)), rows(3, 1));
+      p.Add(new ITextControl(IRECT(), ICON_FK_MUSIC " " ICON_FK_HEADPHONES " " ICON_FK_VOLUME_UP " " ICON_FK_SLIDERS, forkAwesomeText.WithSize(24.f)), stack(3, 1, 1000.f, 40.f));
       p.Tip("Icons from the ForkAwesome icon font");
-      p.Add(new ITextControl(IRECT(), ICON_FAU_FILTER_LOWPASS " " ICON_FAU_FILTER_BANDPASS " " ICON_FAU_FILTER_HIGHPASS, fontaudioText), rows(3, 2));
+      p.Add(new ITextControl(IRECT(), ICON_FAU_FILTER_LOWPASS " " ICON_FAU_FILTER_BANDPASS " " ICON_FAU_FILTER_HIGHPASS, fontaudioText), stack(3, 2, 1000.f, 40.f));
       p.Tip("Icons from the Fontaudio icon font");
     });
 
@@ -624,7 +702,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       // The group only draws a frame, so it is attached first and the grouped controls are drawn on top of it
       p.Add(new IVGroupControl(IRECT(), "IVGroupControl", 10.f, style), GridPage::Fill, kNoTag, kVGroup);
       p.Tip("IVGroupControl: draws a labelled frame around a group of controls");
-      auto groupedKnob = [](int idx) { return [idx](const IRECT& r) { return r.GetPadded(-10.f).GetReducedFromTop(10.f).SubRectHorizontal(2, idx); }; };
+      auto groupedKnob = [knob](int idx) { return [idx, knob](const IRECT& r) { return knob(r.GetPadded(-10.f).GetReducedFromTop(10.f).SubRectHorizontal(2, idx)); }; };
       p.Add(new IVKnobControl(IRECT(), kParamFreq1, "Freq 1", style), groupedKnob(0), kNoTag, kVGroup);
       p.Tip("IVKnobControl inside an IVGroupControl");
       p.Add(new IVKnobControl(IRECT(), kParamFreq2, "Freq 2", style), groupedKnob(1), kNoTag, kVGroup);
@@ -652,7 +730,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       p.Add(new IControlVStack(IRECT(), [=](IContainerBase* pStack, const IRECT&) {
         for (auto label : {"A", "B", "C"})
           pStack->AddChildControl(new IVButtonControl(IRECT(), SplashClickActionFunc, label, style, true), kNoTag, kVGroup);
-      }), GridPage::Fill);
+      }), fit(buttonW, 150.f));
       p.Tip("IControlVStack: lays out its children from top to bottom");
 
       p.Cell("PlaceHolder");
@@ -702,12 +780,12 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       p.Tip("IVKeyboardControl: an on-screen MIDI keyboard. Notes also flash the blue LED on the Meters page");
 
       p.Cell(nullptr, 2);
-      p.Add(new IVBakedPresetManagerControl(IRECT(), "IVBakedPresetManagerControl", style), rows(2, 0), kNoTag, kVGroup);
+      p.Add(new IVBakedPresetManagerControl(IRECT(), "IVBakedPresetManagerControl", style), stack(2, 0, 360.f, 60.f), kNoTag, kVGroup);
       p.Tip("IVBakedPresetManagerControl: steps through or picks the factory presets compiled into the plug-in");
 #if !defined OS_WEB && !defined OS_IOS
       WDL_String presetPath;
       DesktopPath(presetPath);
-      p.Add(new IVDiskPresetManagerControl(IRECT(), presetPath.Get(), "vstpreset", true, "IVDiskPresetManagerControl (Desktop)", style), rows(2, 1), kNoTag, kVGroup);
+      p.Add(new IVDiskPresetManagerControl(IRECT(), presetPath.Get(), "vstpreset", true, "IVDiskPresetManagerControl (Desktop)", style), stack(2, 1, 360.f, 60.f), kNoTag, kVGroup);
       p.Tip("IVDiskPresetManagerControl: browses preset files in a folder, here the Desktop");
 #endif
     });
@@ -770,8 +848,6 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
       slider++;
     }
 
-    const IVStyle checkboxStyle = style.WithValueText(forkAwesomeText.WithSize(12.f)).WithDrawFrame(false).WithDrawShadows(false);
-
     int toggle = 0;
     const char* styleToggleTips[] = {
       "Draw a frame around each widget",
@@ -783,8 +859,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
 
     for (auto label : {"Frame", "Shadows", "Emboss", "Show Label", "Show Value"})
     {
-      pGraphics->AttachControl(new IVToggleControl(editorCell(1).SubRectVertical(5, toggle), [pGraphics, toggle](IControl* pCaller) {
-        SplashClickActionFunc(pCaller);
+      pGraphics->AttachControl(new CheckBox(editorCell(1).SubRectVertical(5, toggle).GetMidVPadded(11.f), label, [pGraphics, toggle](IControl* pCaller) {
         const bool val = pCaller->GetValue() > 0.5;
 
         pGraphics->ForControlInGroup(kVGroup, [val, toggle](IControl* pControl) {
@@ -799,7 +874,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
             default: break;
           }
         });
-      }, label, checkboxStyle, ICON_FK_SQUARE_O, ICON_FK_CHECK_SQUARE, toggle == 2 ? false : true))->SetTooltip(styleToggleTips[toggle]);
+      }, toggle != 2))->SetTooltip(styleToggleTips[toggle]);
 
       toggle++;
     }
@@ -816,8 +891,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
 
     for (auto label : {"Disable", "Show Bubble", "OS Text Entry", "OS Menu", "OS Color", "FPS Display"})
     {
-      pGraphics->AttachControl(new IVToggleControl(editorCell(2).SubRectVertical(6, toggle), [pGraphics, toggle](IControl* pCaller) {
-        SplashClickActionFunc(pCaller);
+      pGraphics->AttachControl(new CheckBox(editorCell(2).SubRectVertical(6, toggle).GetMidVPadded(10.f), label, [pGraphics, toggle](IControl* pCaller) {
         const bool state = pCaller->GetValue() > 0.5;
 
         switch (toggle) {
@@ -858,7 +932,7 @@ IPlugControls::IPlugControls(const InstanceInfo& info)
           default:
             break;
         }
-      }, label, checkboxStyle, ICON_FK_SQUARE_O, ICON_FK_CHECK_SQUARE))->SetTooltip(optionTips[toggle]);
+      }))->SetTooltip(optionTips[toggle]);
 
       toggle++;
     }
