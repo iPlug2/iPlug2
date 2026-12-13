@@ -45,6 +45,20 @@ sync_deps() {
   python bin/fetch-ninja
 }
 
+# clang-cl defines _M_X64 when targeting ARM64EC, which makes Skia take its
+# x86/SSE paths and include x86 intrinsics headers that don't compile for ARM.
+# Treat ARM64EC as ARM. This is a no-op for the other architectures.
+patch_skia_for_arm64ec() {
+  local features="$SKIA_SRC_DIR/include/private/base/SkFeatures.h"
+  if ! grep -q "_M_ARM64EC" "$features"; then
+    sed -i 's/^#if defined(__i386) || defined(_M_IX86) ||  defined(__x86_64__) || defined(_M_X64)$/#if (defined(__i386) || defined(_M_IX86) || defined(__x86_64__) || defined(_M_X64)) \&\& !defined(_M_ARM64EC)/' "$features"
+    if ! grep -q "_M_ARM64EC" "$features"; then
+      echo "Error: could not patch $features for ARM64EC"
+      exit 1
+    fi
+  fi
+}
+
 generate_build_files() {
   local config=$1
   local arch=$2
@@ -169,6 +183,7 @@ main() {
 
   setup_depot_tools
   sync_deps
+  patch_skia_for_arm64ec
   generate_build_files "$config" "$arch"
   build_skia "$config" "$arch"
   move_libs "$config" "$arch"
