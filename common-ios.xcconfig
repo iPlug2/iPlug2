@@ -8,7 +8,9 @@ COMPILER = com.apple.compilers.llvm.clang.1_0
 // which osx sdk to compile against - defaults to latest SDK available
 BASE_SDK_IOS = iphoneos // latest SDK
 
-CLANG_CXX_LANGUAGE_STANDARD = c++17
+CLANG_CXX_LANGUAGE_STANDARD = c++20
+// C++20 is required by Skia's headers. Keep u8"" literals as const char* (C++17 behaviour)
+OTHER_CFLAGS = -fno-char8_t
 CLANG_CXX_LIBRARY = libc++
 
 CLANG_WARN_DOCUMENTATION_COMMENTS = NO
