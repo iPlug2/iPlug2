@@ -632,7 +632,7 @@ LRESULT CALLBACK IGraphicsWin::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARA
           addDrawRect(rects, r);
         }
 
-#if defined IGRAPHICS_GL //|| IGRAPHICS_D2D
+#if defined IGRAPHICS_GL || defined IGRAPHICS_D2D
         PAINTSTRUCT ps;
         BeginPaint(hWnd, &ps);
 #endif
@@ -640,18 +640,19 @@ LRESULT CALLBACK IGraphicsWin::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARA
         {
           ScopedGLContext scopedGLCtx {pGraphics};
           pGraphics->Draw(rects);
+#ifdef IGRAPHICS_GL
           SwapBuffers((HDC) pGraphics->GetPlatformContext());
+#endif
         }
 
-#if defined IGRAPHICS_GL || IGRAPHICS_D2D
+#if defined IGRAPHICS_GL || defined IGRAPHICS_D2D
         EndPaint(hWnd, &ps);
 #endif
       }
 
-      // For the D2D if we don't call endpaint, then you really need to call ValidateRect otherwise
-      // we are just going to get another WM_PAINT to handle.  Bad!  It also exibits the odd property
-      // that windows will be popped under the window.
+#ifndef IGRAPHICS_D2D
       ValidateRect(hWnd, 0);
+#endif
 
       DeleteObject(region);
 
@@ -2311,6 +2312,8 @@ void IGraphicsWin::VBlankNotify()
   #ifdef IGRAPHICS_GL
     #include "glad.c"
   #endif
+#elif defined IGRAPHICS_D2D
+  #include "IGraphicsD2D.cpp"
 #elif defined IGRAPHICS_NANOVG
   #include "IGraphicsNanoVG.cpp"
 #ifdef IGRAPHICS_FREETYPE
