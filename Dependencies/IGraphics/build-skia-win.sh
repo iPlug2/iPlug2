@@ -126,7 +126,9 @@ build_skia() {
   local arch=$2
   local output_dir="$TMP_DIR/$arch/$config"
   
-  ./third_party/ninja/ninja -C "$output_dir"
+  # Build only the libraries we ship, not Skia's tools and tests
+  local targets=("${LIBS[@]%.lib}")
+  ./third_party/ninja/ninja -C "$output_dir" "${targets[@]}"
   
   if [ $? -ne 0 ]; then
     echo "Error: Build failed for $arch $config"
@@ -152,12 +154,16 @@ move_libs() {
   done
 
   if [ "$config" = "Release" ] && [ "$arch" = "x64" ]; then
-    if [ -f "$src_dir/$ICU_DATA" ]; then
+    local icu_data="$src_dir/$ICU_DATA"
+    if [ ! -f "$icu_data" ]; then
+      icu_data="$SKIA_SRC_DIR/third_party/externals/icu/common/$ICU_DATA"
+    fi
+    if [ -f "$icu_data" ]; then
       mkdir -p "$WIN_BIN_DIR"
-      cp "$src_dir/$ICU_DATA" "$WIN_BIN_DIR"
+      cp "$icu_data" "$WIN_BIN_DIR"
       echo "Copied $ICU_DATA to $WIN_BIN_DIR"
     else
-      echo "Warning: $ICU_DATA not found in $src_dir"
+      echo "Warning: $ICU_DATA not found"
     fi
   fi
 }
