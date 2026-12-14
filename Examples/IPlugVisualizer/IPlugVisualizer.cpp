@@ -175,6 +175,8 @@ void IPlugVisualizer::OnParamChangeUI(int paramIdx, EParamSource source)
 
 void IPlugVisualizer::OnUIOpen()
 {
+  Plugin::OnUIOpen(); // sends the current parameter values to the controls
+
 #if IPLUG_DSP
   SyncUIControl();
 #endif

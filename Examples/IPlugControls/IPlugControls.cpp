@@ -1079,6 +1079,8 @@ void IPlugControls::OnMidiMsgUI(const IMidiMsg& msg)
 
 void IPlugControls::OnUIOpen()
 {
+  Plugin::OnUIOpen(); // sends the current parameter values to the controls
+
 #if IPLUG_DSP
   SendSpectrumSettingsToUI();
 #endif
