@@ -13,12 +13,13 @@ on:
         type: boolean
         default: false
   pull_request:
-    branches: [master]
     paths:
       - 'Dependencies/IGraphics/build-skia-linux.sh'
       - 'Dependencies/IGraphics/package-skia-linux.sh'
       - 'Dependencies/download-prebuilt-libs.sh'
       - '.github/workflows/linux-skia-deps.yml'
+      - 'Tests/SkiaVulkanLinux.cpp'
+      - 'IGraphics/Platforms/IGraphicsSkiaVulkan.h'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -64,7 +65,7 @@ jobs:
           retention-days: 14
 
   # Install the archive with download-prebuilt-libs.sh, as users do, then build
-  # IPlugEffect with every Linux Skia renderer and run the Graphite Vulkan smoke test.
+  # IPlugEffect with available renderers and run the Vulkan test when present.
   verify:
     name: Verify Archive (Ubuntu 22.04)
     needs: build
@@ -129,9 +130,23 @@ jobs:
           cd Dependencies/IPlug
           ./download-iplug-sdks.sh
 
-      - name: Build IPlugEffect (Skia VULKAN, GL3, CPU)
+      - name: Check packaged Vulkan headers and symbols
         run: |
-          for renderer in VULKAN GL3 CPU; do
+          skia=Dependencies/Build/linux
+          test -f "$skia/src/skia/src/gpu/GpuTypesPriv.h"
+          test -f "$skia/src/skia/src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h"
+          nm -C --defined-only "$skia/lib/libskia.a" > skia-symbols.txt
+          grep -F 'skgpu::graphite::ContextFactory::MakeVulkan(' skia-symbols.txt
+          grep -F 'skgpu::VulkanMemoryAllocators::Make(' skia-symbols.txt
+
+      - name: Build IPlugEffect with available Skia renderers
+        run: |
+          renderers=(GL3 CPU)
+          # The dependency PR can run before the renderer lands.
+          if [[ -f Tests/SkiaVulkanLinux.cpp ]]; then
+            renderers+=(VULKAN)
+          fi
+          for renderer in "${renderers[@]}"; do
             cmake -S Examples/IPlugEffect -B "build/skia-$renderer" -G Ninja -DCMAKE_BUILD_TYPE=Release \
               -DIGRAPHICS_BACKEND=SKIA -DIGRAPHICS_RENDERER=$renderer \
               -DIPLUG2_DISABLE_DEPRECATION_WARNINGS=ON -DIPLUG_DEPLOY_PLUGINS=OFF
@@ -139,6 +154,7 @@ jobs:
           done
 
       - name: Graphite Vulkan Smoke Test (lavapipe)
+        if: hashFiles('Tests/SkiaVulkanLinux.cpp') != ''
         run: |
           SKIA=Dependencies/Build/linux
           c++ -std=c++20 -fno-char8_t -O1 -DOS_LINUX -I$SKIA/src/skia -IIGraphics/Platforms \
