@@ -86,6 +86,9 @@
 #elif defined OS_LINUX
   #include "include/ports/SkFontMgr_fontconfig.h"
   #include "include/ports/SkFontScanner_FreeType.h"
+  #if defined IGRAPHICS_VULKAN
+    #include "IGraphicsSkiaVulkan.h"
+  #endif
 #endif
 
 #if defined IGRAPHICS_GL
@@ -519,7 +522,12 @@ void IGraphicsSkia::OnViewInitialized(void* pContext)
 #elif defined IGRAPHICS_SKIA_GRAPHITE
 #if defined IGRAPHICS_VULKAN
   mVulkan = std::make_unique<SkiaVulkanWindow>();
+#if defined OS_WIN
   mGraphiteContext = mVulkan->Initialize(static_cast<HWND>(GetWindow()));
+#else
+  // The Linux platform passes the X11 Display that owns the editor window.
+  mGraphiteContext = mVulkan->Initialize(static_cast<Display*>(pContext), static_cast<Window>(reinterpret_cast<uintptr_t>(GetWindow())));
+#endif
 #else
   CAMetalLayer* pMTLLayer = (CAMetalLayer*) pContext;
   id<MTLDevice> device = pMTLLayer.device;
@@ -761,7 +769,15 @@ void IGraphicsSkia::EndFrame()
     mGraphiteImageProvider->EndFrame();
   }
   else
+  {
+  #if defined OS_WIN
     PresentRasterFrame();
+  #else
+    SkPixmap pixels;
+    if (mSurface && mSurface->peekPixels(&pixels))
+      PresentCPUFrame(pixels);
+  #endif
+  }
 #elif defined IGRAPHICS_SKIA_GRAPHITE
   if (!mGraphiteRecorder)
     return;
@@ -798,6 +814,18 @@ void IGraphicsSkia::EndFrame()
   #endif
 #endif
 }
+
+#if defined IGRAPHICS_VULKAN
+void IGraphicsSkia::RetryPendingPresent()
+{
+  if (!mVulkan || !mVulkan->PresentPending() || !mSurface)
+    return;
+
+  mGraphiteContext->checkAsyncWorkCompletion();
+  if (!mVulkan->Present(*mGraphiteContext, *mGraphiteRecorder, *mSurface))
+    SubmitGraphiteRecording(false);
+}
+#endif
 
 #if defined IGRAPHICS_SKIA_GRAPHITE
 void IGraphicsSkia::SubmitGraphiteRecording(bool syncToCpu)

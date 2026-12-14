@@ -1,9 +1,14 @@
-// Windows presentation for Skia Graphite.
+// Vulkan presentation for Skia Graphite on Windows (Win32 surface) and Linux (Xlib surface).
 #pragma once
 
 #include <algorithm>
 #include <vector>
-#include <windows.h>
+#if defined OS_WIN
+  #include <windows.h>
+#else
+  // X11/Xlib.h must already be included (vulkan_xlib.h uses Display and Window).
+  #include <dlfcn.h>
+#endif
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColorSpace.h"
 #include "include/core/SkSurface.h"
@@ -19,8 +24,16 @@
 #include "include/gpu/vk/VulkanExtensions.h"
 #include "include/gpu/vk/VulkanMutableTextureState.h"
 #include "include/gpu/vk/VulkanPreferredFeatures.h"
-#include "include/third_party/vulkan/vulkan/vulkan_win32.h"
-// m158 requires the client to supply an allocator. Use the VMA implementation in skia.lib.
+#if defined OS_WIN
+  #include "include/third_party/vulkan/vulkan/vulkan_win32.h"
+  #define IPLUG_VK_SURFACE_FUNCTION(X) X(vkCreateWin32SurfaceKHR)
+  #define IPLUG_VK_SURFACE_EXTENSION_NAME VK_KHR_WIN32_SURFACE_EXTENSION_NAME
+#else
+  #include "include/third_party/vulkan/vulkan/vulkan_xlib.h"
+  #define IPLUG_VK_SURFACE_FUNCTION(X) X(vkCreateXlibSurfaceKHR)
+  #define IPLUG_VK_SURFACE_EXTENSION_NAME VK_KHR_XLIB_SURFACE_EXTENSION_NAME
+#endif
+// m158 requires the client to supply an allocator. Use the VMA implementation in the Skia library.
 #include "src/gpu/GpuTypesPriv.h"
 #include "src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h"
 
@@ -29,7 +42,7 @@ namespace iplug::igraphics {
 class SkiaVulkanWindow final
 {
 #define IPLUG_VK_FUNCTIONS(X) \
-  X(vkDestroyInstance) X(vkCreateWin32SurfaceKHR) X(vkDestroySurfaceKHR) \
+  X(vkDestroyInstance) IPLUG_VK_SURFACE_FUNCTION(X) X(vkDestroySurfaceKHR) \
   X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceQueueFamilyProperties) \
   X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkEnumerateDeviceExtensionProperties) X(vkGetPhysicalDeviceFeatures2) \
   X(vkCreateDevice) X(vkDestroyDevice) X(vkGetDeviceQueue) X(vkGetDeviceProcAddr) X(vkDeviceWaitIdle) \
@@ -57,9 +70,16 @@ public:
     if (mInstance && vkDestroyInstance)
       vkDestroyInstance(mInstance, nullptr);
     if (mLoader)
+    {
+#if defined OS_WIN
       FreeLibrary(mLoader);
+#else
+      dlclose(mLoader);
+#endif
+    }
   }
 
+#if defined OS_WIN
   std::unique_ptr<skgpu::graphite::Context> Initialize(HWND hwnd)
   {
     // A plug-in must still load on machines with no Vulkan runtime.
@@ -68,6 +88,36 @@ public:
       return {};
 
     auto getProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(mLoader, "vkGetInstanceProcAddr"));
+    return _initialize(getProc, [hwnd](SkiaVulkanWindow& self) {
+      VkWin32SurfaceCreateInfoKHR surface {VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+      surface.hwnd = hwnd;
+      surface.hinstance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE));
+      return self.vkCreateWin32SurfaceKHR(self.mInstance, &surface, nullptr, &self.mSurface) == VK_SUCCESS;
+    });
+  }
+#else
+  /** @param pDisplay The Xlib connection that owns window. It must stay open until this object is destroyed. */
+  std::unique_ptr<skgpu::graphite::Context> Initialize(Display* pDisplay, Window window)
+  {
+    // A plug-in must still load on machines with no Vulkan runtime, so the loader is not linked.
+    mLoader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (!mLoader)
+      return {};
+
+    auto getProc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(mLoader, "vkGetInstanceProcAddr"));
+    return _initialize(getProc, [pDisplay, window](SkiaVulkanWindow& self) {
+      VkXlibSurfaceCreateInfoKHR surface {VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
+      surface.dpy = pDisplay;
+      surface.window = window;
+      return self.vkCreateXlibSurfaceKHR(self.mInstance, &surface, nullptr, &self.mSurface) == VK_SUCCESS;
+    });
+  }
+#endif
+
+private:
+  template <class CreateSurface>
+  std::unique_ptr<skgpu::graphite::Context> _initialize(PFN_vkGetInstanceProcAddr getProc, CreateSurface createSurface)
+  {
     if (!getProc)
       return {};
 
@@ -78,7 +128,7 @@ public:
 
     VkApplicationInfo app {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = std::min(version, VK_API_VERSION_1_3);
-    const char* instanceExt[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+    const char* instanceExt[] = {VK_KHR_SURFACE_EXTENSION_NAME, IPLUG_VK_SURFACE_EXTENSION_NAME};
     VkInstanceCreateInfo instance {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     instance.pApplicationInfo = &app;
     instance.enabledExtensionCount = 2;
@@ -91,11 +141,10 @@ public:
     IPLUG_VK_FUNCTIONS(IPLUG_LOAD_VK)
 #undef IPLUG_LOAD_VK
 #undef IPLUG_VK_FUNCTIONS
+#undef IPLUG_VK_SURFACE_FUNCTION
+#undef IPLUG_VK_SURFACE_EXTENSION_NAME
 
-    VkWin32SurfaceCreateInfoKHR surface {VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
-    surface.hwnd = hwnd;
-    surface.hinstance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE));
-    if (vkCreateWin32SurfaceKHR(mInstance, &surface, nullptr, &mSurface) != VK_SUCCESS)
+    if (!createSurface(*this))
       return {};
 
     uint32_t count = 0;
@@ -185,21 +234,35 @@ public:
     return {};
   }
 
+public:
   void Resize(int width, int height)
   {
     if (mSize != SkISize::Make(width, height))
       mResize = true;
   }
 
+  /** True if the last Present() found no free swapchain image. Present again to show the frame. */
+  bool PresentPending() const { return mPresentPending; }
+
+  /** Copy source to the next swapchain image and present it. Returns false if source was not
+   *  submitted; the caller must then submit the recorded work itself. */
   bool Present(skgpu::graphite::Context& context, skgpu::graphite::Recorder& recorder, SkSurface& source)
   {
+    mPresentPending = false;
     if (mResize && !_createSwapchain())
       return false;
 
     uint32_t index = 0;
-    VkResult result = vkAcquireNextImageKHR(mDevice, mSwapchain, UINT64_MAX, mAcquire, VK_NULL_HANDLE, &index);
+    VkResult result = vkAcquireNextImageKHR(mDevice, mSwapchain, kAcquireTimeout, mAcquire, VK_NULL_HANDLE, &index);
     if (result == VK_ERROR_OUT_OF_DATE_KHR && _createSwapchain())
-      result = vkAcquireNextImageKHR(mDevice, mSwapchain, UINT64_MAX, mAcquire, VK_NULL_HANDLE, &index);
+      result = vkAcquireNextImageKHR(mDevice, mSwapchain, kAcquireTimeout, mAcquire, VK_NULL_HANDLE, &index);
+
+    if (result == VK_NOT_READY || result == VK_TIMEOUT)
+    {
+      // Every image is still queued for presentation. Keep the swapchain and retry later.
+      mPresentPending = true;
+      return false;
+    }
 
     mResize = true;
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
@@ -304,7 +367,8 @@ private:
     create.imageArrayLayers = 1;
     create.imageUsage = kUsage;
     create.preTransform = caps.currentTransform;
-    create.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    create.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+                            ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     create.presentMode = VK_PRESENT_MODE_FIFO_KHR;
     create.clipped = VK_TRUE;
     mSize = SkISize::Make(create.imageExtent.width, create.imageExtent.height);
@@ -329,10 +393,21 @@ private:
     return true;
   }
 
+#if defined OS_WIN
+  static constexpr uint64_t kAcquireTimeout = UINT64_MAX;
+#else
+  // X11 servers (XWayland in particular) withhold FIFO images of windows that are not shown,
+  // so a blocking acquire could stall the host's UI thread indefinitely.
+  static constexpr uint64_t kAcquireTimeout = 0;
+#endif
   // Graphite requires input attachment usage for renderable Vulkan color textures.
   static constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT |
                                               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+#if defined OS_WIN
   HMODULE mLoader = nullptr;
+#else
+  void* mLoader = nullptr;
+#endif
   VkInstance mInstance = VK_NULL_HANDLE;
   VkSurfaceKHR mSurface = VK_NULL_HANDLE;
   VkPhysicalDevice mGPU = VK_NULL_HANDLE;
@@ -344,6 +419,7 @@ private:
   VkFormat mFormat = VK_FORMAT_UNDEFINED;
   SkISize mSize = {};
   bool mResize = true;
+  bool mPresentPending = false;
 };
 
 } // namespace iplug::igraphics

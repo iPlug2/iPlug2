@@ -21,12 +21,12 @@
 
 // Skia GPU backend selection.
 // Graphite is Skia's next-generation GPU backend. It supports Metal (and Vulkan/Dawn), but not
-// OpenGL. Windows Vulkan always uses Graphite and OpenGL always uses Ganesh.
+// OpenGL. Vulkan (Windows and Linux) always uses Graphite and OpenGL always uses Ganesh.
 // - On macOS, Graphite is the default for IGRAPHICS_METAL. Define IGRAPHICS_SKIA_GANESH to use Ganesh.
 // - On iOS, define IGRAPHICS_SKIA_GRAPHITE to opt in (requires a Skia build with skia_enable_graphite = true).
 #if defined IGRAPHICS_VULKAN
-  #if !defined OS_WIN || defined IGRAPHICS_GL || defined IGRAPHICS_CPU || defined IGRAPHICS_SKIA_GANESH
-    #error IGRAPHICS_VULKAN requires Windows Skia Graphite as the sole renderer
+  #if !(defined OS_WIN || defined OS_LINUX) || defined IGRAPHICS_GL || defined IGRAPHICS_CPU || defined IGRAPHICS_SKIA_GANESH
+    #error IGRAPHICS_VULKAN requires Windows or Linux Skia Graphite as the sole renderer
   #endif
   #define SK_VULKAN
   #define SK_USE_INTERNAL_VULKAN_HEADERS
@@ -174,9 +174,14 @@ public:
   void DrawMultiLineText(const IText& text, const char* str, const IRECT& bounds, const IBlend* pBlend) override;
 
 protected:
-#if defined OS_LINUX && defined IGRAPHICS_CPU
-  /** Present the raster surface using the Linux platform window. */
+#if defined OS_LINUX && (defined IGRAPHICS_CPU || defined IGRAPHICS_VULKAN)
+  /** Present the raster surface using the Linux platform window (also the Vulkan fallback). */
   virtual void PresentCPUFrame(const SkPixmap& pixels) = 0;
+#endif
+#if defined IGRAPHICS_VULKAN
+  /** Present the last frame again if no swapchain image was free when it was drawn.
+   *  Call this from the platform's display timer when nothing needs redrawing. */
+  void RetryPendingPresent();
 #endif
 
     
