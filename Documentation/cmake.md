@@ -698,13 +698,16 @@ emrun --no_emrun_detect index.html
 - Native Wayland is not supported; editors run through XWayland
 - NanoVG/GL3 remains the default. For Skia/GL3 or Skia/CPU, run
   `Dependencies/IGraphics/build-skia-linux.sh` to build the pinned Skia
-  `chrome/m130` revision. This installs headers and matching static libraries
+  `chrome/m158` revision. This installs headers and matching static libraries
   below `Dependencies/Build/linux` (or set `IPLUG_SKIA_LINUX_DIR` to an
   alternative installation directory for both the script and CMake).
   Required archives: `libskia.a`, `libsvg.a`, `libskparagraph.a`,
   `libskshaper.a`, `libskunicode_core.a`, `libskunicode_icu.a`.
   Use Release Skia archives, as produced by the script, for all plugin build
   types; CMake keeps the Skia header configuration consistent with those archives.
+  Skia's headers need C++20, so CMake compiles targets that link
+  `iPlug2::IGraphics::Skia` as C++20 (with `char8_t` disabled, so `u8""`
+  literals stay `const char*`).
   Build with `-DIGRAPHICS_BACKEND=SKIA` and either
   `-DIGRAPHICS_RENDERER=GL3` or `-DIGRAPHICS_RENDERER=CPU`.
   For example, on a Linux machine with Ninja, Python 3, Git and development

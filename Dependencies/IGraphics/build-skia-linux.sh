@@ -7,7 +7,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 install_dir="${IPLUG_SKIA_LINUX_DIR:-$root/Build/linux}"
 src="$install_dir/src/skia"
 out="$install_dir/out"
-revision=b988efa06f8aa3bfeaa18c5b8c716ff244ab43cf # chrome/m130
+revision=af6dc0bbbc3d3d95c931da8c3a27f1084e2189fc # chrome/m158
 libs=(skia svg skparagraph skshaper skunicode_core skunicode_icu)
 
 for tool in git python3 ninja pkg-config; do
@@ -26,7 +26,7 @@ if [[ ! -d "$src/.git" ]]; then
   git -C "$src" checkout -q FETCH_HEAD
 fi
 if [[ "$(git -C "$src" rev-parse HEAD)" != "$revision" ]]; then
-  echo "Expected Skia $revision (chrome/m130) at $src" >&2
+  echo "Expected Skia $revision (chrome/m158) at $src" >&2
   exit 1
 fi
 
@@ -34,7 +34,7 @@ fi
 (cd "$src" && ./bin/gn gen "$out" --args='
   is_official_build=true
   is_debug=false
-  skia_enable_gpu=true
+  skia_enable_ganesh=true
   skia_enable_graphite=false
   skia_enable_skparagraph=true
   skia_enable_svg=true
