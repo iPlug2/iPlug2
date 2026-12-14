@@ -1,4 +1,5 @@
 // Standalone GPU smoke test. See Documentation/SkiaGraphiteWindows.md.
+#define OS_WIN
 #define NOMINMAX
 #define SK_RELEASE
 #define SK_GRAPHITE
