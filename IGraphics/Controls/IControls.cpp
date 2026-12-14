@@ -823,6 +823,47 @@ void IVKnobControl::OnInit()
   }
 }
 
+IVKnobControlWithMarks::IVKnobControlWithMarks(const IRECT& bounds, int paramIdx, const char* label, const IVStyle& style, bool valueIsEditable, bool valueInWidget, float a1, float a2, float aAnchor, EDirection direction, double gearing, float trackSize, const std::initializer_list<const char*>& markLabels, const IMarkStyle& markStyle)
+: IVKnobControl(bounds, paramIdx, label, style, valueIsEditable, valueInWidget, a1, a2, aAnchor, direction, gearing, trackSize)
+, IMarksBase(markStyle, markLabels)
+{
+  AttachMarksControl(this);
+}
+
+IVKnobControlWithMarks::IVKnobControlWithMarks(const IRECT& bounds, IActionFunction aF, const char* label, const IVStyle& style, bool valueIsEditable, bool valueInWidget, float a1, float a2, float aAnchor, EDirection direction, double gearing, float trackSize, const std::initializer_list<const char*>& markLabels, const IMarkStyle& markStyle)
+: IVKnobControl(bounds, aF, label, style, valueIsEditable, valueInWidget, a1, a2, aAnchor, direction, gearing, trackSize)
+, IMarksBase(markStyle, markLabels)
+{
+  AttachMarksControl(this);
+}
+
+void IVKnobControlWithMarks::OnResize()
+{
+  IVKnobControl::OnResize();
+
+  mMarksBounds = mWidgetBounds;
+
+  // Shrink the knob to make room for the marks and labels, but always leave a knob that can be seen and grabbed
+  const float maxMargin = std::max(0.f, (std::min(mWidgetBounds.W(), mWidgetBounds.H()) / 2.f) - mTrackSize - 4.f);
+  const float margin = std::min(GetRadialMarksExtent(*GetUI()), maxMargin);
+  mWidgetBounds = mWidgetBounds.GetPadded(-margin);
+}
+
+bool IVKnobControlWithMarks::IsHit(float x, float y) const
+{
+  // The marks around the knob can be dragged too
+  return IVKnobControl::IsHit(x, y) || mMarksBounds.Contains(x, y);
+}
+
+void IVKnobControlWithMarks::DrawWidget(IGraphics& g)
+{
+  const float cx = mWidgetBounds.MW(), cy = mWidgetBounds.MH();
+  const float r = GetRadius() + (mTrackSize / 2.f); // the outer edge of the track
+  DrawRadialMarks(g, cx, cy, r, mAngle1, mAngle2, &mBlend);
+  DrawRadialLabels(g, cx, cy, r, mAngle1, mAngle2, &mBlend);
+  IVKnobControl::DrawWidget(g);
+}
+
 IVSliderControl::IVSliderControl(const IRECT& bounds, int paramIdx, const char* label, const IVStyle& style, bool valueIsEditable, EDirection dir, double gearing, float handleSize, float trackSize, bool handleInsideTrack, float handleXOffset, float handleYOffset)
 : ISliderControlBase(bounds, paramIdx, dir, gearing, handleSize)
 , IVectorBase(style)
@@ -990,6 +1031,75 @@ void IVSliderControl::OnInit()
     
     pParam->GetDisplayWithLabel(mValueStr);
   }
+}
+
+IVSliderControlWithMarks::IVSliderControlWithMarks(const IRECT& bounds, int paramIdx, const char* label, const IVStyle& style, bool valueIsEditable, EDirection dir, double gearing, float handleSize, float trackSize, bool handleInsideTrack, float handleXOffset, float handleYOffset, const std::initializer_list<const char*>& markLabels, const IMarkStyle& markStyle)
+: IVSliderControl(bounds, paramIdx, label, style, valueIsEditable, dir, gearing, handleSize, trackSize, handleInsideTrack, handleXOffset, handleYOffset)
+, IMarksBase(markStyle, markLabels)
+{
+  AttachMarksControl(this);
+}
+
+IVSliderControlWithMarks::IVSliderControlWithMarks(const IRECT& bounds, IActionFunction aF, const char* label, const IVStyle& style, bool valueIsEditable, EDirection dir, double gearing, float handleSize, float trackSize, bool handleInsideTrack, float handleXOffset, float handleYOffset, const std::initializer_list<const char*>& markLabels, const IMarkStyle& markStyle)
+: IVSliderControl(bounds, aF, label, style, valueIsEditable, dir, gearing, handleSize, trackSize, handleInsideTrack, handleXOffset, handleYOffset)
+, IMarksBase(markStyle, markLabels)
+{
+  AttachMarksControl(this);
+}
+
+void IVSliderControlWithMarks::OnResize()
+{
+  IVSliderControl::OnResize();
+
+  // Move the track across, so that the labels on one side and the marks on the other are centred in the widget
+  const IGraphics& g = *GetUI();
+  const float shift = (GetLinearMarksExtent(g, mDirection, true) - GetLinearMarksExtent(g, mDirection, false)) / 2.f;
+
+  if (mDirection == EDirection::Vertical)
+    mTrackBounds.Translate(shift, 0.f);
+  else
+    mTrackBounds.Translate(0.f, -shift);
+
+  // Shorten the track if needed, so that the labels at its ends, which are centred on them, fit inside the widget.
+  // The handle travels along the track, so it stays lined up with the marks
+  const int nLabels = NMarkLabels();
+
+  if (nLabels)
+  {
+    IRECT first, last;
+    g.MeasureText(mMarkStyle.labelText, GetMarkLabel(0), first);
+    g.MeasureText(mMarkStyle.labelText, GetMarkLabel(nLabels - 1), last);
+
+    if (mDirection == EDirection::Vertical)
+    {
+      mTrackBounds.B = std::min(mTrackBounds.B, mWidgetBounds.B - first.H() / 2.f);
+      mTrackBounds.T = std::max(mTrackBounds.T, mWidgetBounds.T + last.H() / 2.f);
+    }
+    else
+    {
+      mTrackBounds.L = std::max(mTrackBounds.L, mWidgetBounds.L + first.W() / 2.f);
+      mTrackBounds.R = std::min(mTrackBounds.R, mWidgetBounds.R - last.W() / 2.f);
+    }
+  }
+}
+
+IRECT IVSliderControlWithMarks::GetMarksTrackBounds() const
+{
+  // IVSliderControl::OnResize() makes the track mTrackSize either side of its centre line
+  const float halfWidth = std::max(mHandleSize, mTrackSize);
+
+  if (mDirection == EDirection::Vertical)
+    return mTrackBounds.GetMidHPadded(halfWidth);
+  else
+    return mTrackBounds.GetMidVPadded(halfWidth);
+}
+
+void IVSliderControlWithMarks::DrawWidget(IGraphics& g)
+{
+  const IRECT track = GetMarksTrackBounds();
+  DrawLinearMarks(g, track, mDirection, &mBlend);
+  DrawLinearLabels(g, track, mDirection, &mBlend);
+  IVSliderControl::DrawWidget(g);
 }
 
 IVRangeSliderControl::IVRangeSliderControl(const IRECT& bounds, const std::initializer_list<int>& params, const char* label, const IVStyle& style, EDirection dir, bool onlyHandle, float handleSize, float trackSize)
@@ -1382,6 +1492,7 @@ void IVGroupControl::OnResize()
   mWidgetBounds.Offset(0, -(mLabelBounds.H()/2.f) - (mStyle.frameThickness/2.f), 0, 0);
   const float cr = GetRoundedCornerRadius(mWidgetBounds);
   mLabelBounds.Translate(mRECT.L - mLabelBounds.L + mStyle.frameThickness + mLabelOffset + cr, 0.f);
+  IContainerBase::OnResize(); // Lay out any children with the ResizeFunc
   SetDirty(false);
 }
 
@@ -1513,7 +1624,7 @@ void IVColorSwatchControl::OnMouseDown(float x, float y, const IMouseMod& mod)
       SetColor(vColorClicked, result);
       if(mColorChosenFunc)
         mColorChosenFunc(cellClicked, result);
-    });
+    }, mCellRects.Get()[cellClicked]);
   }
 }
 

@@ -14,13 +14,15 @@ PKGCONFIG_VERSION=pkg-config-0.28
 EXPAT_VERSION=expat-2.2.5
 PNG_VERSION=v1.6.35
 ZLIB_VERSION=zlib-1.3.1
-SKIA_VERSION=chrome/m130
+SKIA_VERSION=chrome/m158
 #SKIA_VERSION=main
 
 # URLs where tarballs of releases can be downloaded - no trailing slash
 PNG_URL=https://github.com/glennrp/libpng/archive
-ZLIB_URL=https://www.zlib.net
+ZLIB_URL=https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION#zlib-} # zlib.net only hosts the latest release
 FREETYPE_URL=https://download.savannah.gnu.org/releases/freetype
+# savannah's mirror redirects sometimes serve HTML instead of the tarball
+FREETYPE_FALLBACK_URL=https://downloads.sourceforge.net/project/freetype/freetype2/${FREETYPE_VERSION#freetype-}
 SKIA_URL=https://github.com/google/skia.git
 
 echo "IGRAPHICS_DEPS_DIR:" $IGRAPHICS_DEPS_DIR
@@ -156,7 +158,14 @@ else
     echo "Tarball Present..."
   else
     echo "Downloading..."
-    curl --progress-bar -OL --disable-epsv $FREETYPE_URL/$FREETYPE_VERSION.tar.gz
+    for url in $FREETYPE_URL $FREETYPE_FALLBACK_URL; do
+      rm -f $FREETYPE_VERSION.tar.gz
+      if curl -fL --progress-bar -o $FREETYPE_VERSION.tar.gz --disable-epsv $url/$FREETYPE_VERSION.tar.gz \
+        && gzip -t $FREETYPE_VERSION.tar.gz 2>/dev/null; then
+        break
+      fi
+      echo "Download from $url failed"
+    done
   fi
   echo "Unpacking..."
   tar -xf $FREETYPE_VERSION.tar.gz

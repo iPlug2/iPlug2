@@ -8,6 +8,7 @@
  ==============================================================================
 */
 
+#include <algorithm>
 #include <cstring>
 #include <cstdio>
 #include <cstdint>
@@ -15,25 +16,36 @@
 #include <vector>
 
 #include "IGraphicsWeb.h"
+#include "IGraphicsJSON.h"
 
-EM_JS(int, iplug_wasm_capture_bridge_enabled, (), {
-  if (typeof window === "undefined") return 0;
-  try {
-    return new URLSearchParams(window.location.search).get("iplugWasmCapture") === "1";
-  } catch (e) {
-    return 0;
+// Whether the WebGL context should keep its drawing buffer after presenting,
+// which is what lets canvas.toDataURL() capture the rendered UI. Resolution
+// order: Module.iplugPreserveDrawingBuffer (host page override), then the
+// ?iplugWasmCapture=1 URL flag, then the build default (on for IPLUG_WEBMCP
+// builds so agents can take screenshots, off otherwise because it costs one
+// extra blit per presented frame).
+EM_JS(int, iplug_wasm_preserve_drawing_buffer, (int defaultOn), {
+  if (typeof Module !== "undefined" && typeof Module.iplugPreserveDrawingBuffer === "boolean") {
+    return Module.iplugPreserveDrawingBuffer ? 1 : 0;
   }
+  if (typeof window === "undefined") return defaultOn;
+  try {
+    if (new URLSearchParams(window.location.search).get("iplugWasmCapture") === "1") return 1;
+  } catch (e) {}
+  return defaultOn;
 });
 
+#if defined(IPLUG_WEBMCP)
+  #define IPLUG_WASM_PRESERVE_DRAWING_BUFFER_DEFAULT 1
+#else
+  #define IPLUG_WASM_PRESERVE_DRAWING_BUFFER_DEFAULT 0
+#endif
+
 // Helper to create WebGL context for Shadow DOM (CSS selectors don't work).
-EM_JS(int, createWebGLContextForShadowDOM, (), {
+EM_JS(int, createWebGLContextForShadowDOM, (int preserveDrawingBuffer), {
   var canvas = Module.canvas;
   if (!canvas) return 0;
-  var preserveDrawingBuffer = false;
-  try {
-    preserveDrawingBuffer = new URLSearchParams(window.location.search).get("iplugWasmCapture") === "1";
-  } catch (e) {}
-  var attrs = { stencil: true, depth: true, antialias: true, alpha: true, preserveDrawingBuffer: preserveDrawingBuffer };
+  var attrs = { stencil: true, depth: true, antialias: true, alpha: true, preserveDrawingBuffer: !!preserveDrawingBuffer };
   var ctx = canvas.getContext("webgl", attrs) || canvas.getContext("experimental-webgl", attrs);
   if (!ctx) return 0;
   return GL.registerContext(ctx, attrs);
@@ -509,8 +521,20 @@ using namespace iplug;
 using namespace igraphics;
 using namespace emscripten;
 
-extern std::vector<IGraphicsWeb*> gGraphicsInstances;
-extern void UnregisterGraphicsInstance(IGraphicsWeb* pGraphics);
+// Instance registry for multi-instance support (Shadow DOM / web components).
+// Declared in IGraphicsWeb.h and defined here so every build that
+// compiles this file links, plugin or not.
+std::vector<IGraphicsWeb*> gGraphicsInstances;
+
+void RegisterGraphicsInstance(IGraphicsWeb* pGraphics)
+{
+  gGraphicsInstances.push_back(pGraphics);
+}
+
+void UnregisterGraphicsInstance(IGraphicsWeb* pGraphics)
+{
+  gGraphicsInstances.erase(std::remove(gGraphicsInstances.begin(), gGraphicsInstances.end(), pGraphics), gGraphicsInstances.end());
+}
 double gPrevMouseDownTime = 0.;
 bool gFirstClick = false;
 
@@ -636,8 +660,8 @@ static EM_BOOL outside_mouse_callback(int eventType, const EmscriptenMouseEvent*
   val rect = pGraphics->GetCanvas().call<val>("getBoundingClientRect");
   info.x = (pEvent->targetX - rect["left"].as<double>()) / pGraphics->GetDrawScale();
   info.y = (pEvent->targetY - rect["top"].as<double>()) / pGraphics->GetDrawScale();
-  info.dX = pEvent->movementX;
-  info.dY = pEvent->movementY;
+  info.dX = pEvent->movementX / pGraphics->GetDrawScale();
+  info.dY = pEvent->movementY / pGraphics->GetDrawScale();
   info.ms = {(pEvent->buttons & 1) != 0, (pEvent->buttons & 2) != 0, static_cast<bool>(pEvent->shiftKey), static_cast<bool>(pEvent->ctrlKey), static_cast<bool>(pEvent->altKey)};
   std::vector<IMouseInfo> list {info};
   
@@ -676,8 +700,8 @@ static EM_BOOL mouse_callback(int eventType, const EmscriptenMouseEvent* pEvent,
   IMouseInfo info;
   info.x = pEvent->targetX / pGraphics->GetDrawScale();
   info.y = pEvent->targetY / pGraphics->GetDrawScale();
-  info.dX = pEvent->movementX;
-  info.dY = pEvent->movementY;
+  info.dX = pEvent->movementX / pGraphics->GetDrawScale();
+  info.dY = pEvent->movementY / pGraphics->GetDrawScale();
   info.ms = {(pEvent->buttons & 1) != 0,
              (pEvent->buttons & 2) != 0,
              static_cast<bool>(pEvent->shiftKey),
@@ -908,9 +932,15 @@ IGraphicsWeb::IGraphicsWeb(IGEditorDelegate& dlg, int w, int h, int fps, float s
   });
 #endif
 
-  val keys = val::global("Object").call<val>("keys", GetPreloadedImages());
-
-  DBGMSG("Preloaded %i images\n", keys["length"].as<int>());
+#ifndef NDEBUG
+  // Some Emscripten versions don't populate Browser.preloadedImages.
+  const val images = GetPreloadedImages();
+  if (!images.isUndefined() && !images.isNull())
+  {
+    val keys = val::global("Object").call<val>("keys", images);
+    DBGMSG("Preloaded %i images\n", keys["length"].as<int>());
+  }
+#endif
 
   // Initialize canvas - use provided element, Module.canvas, or fall back to getElementById
   if (canvas.isUndefined() || canvas.isNull())
@@ -957,6 +987,10 @@ IGraphicsWeb::IGraphicsWeb(IGEditorDelegate& dlg, int w, int h, int fps, float s
 
 void IGraphicsWeb::RegisterCanvasEvents()
 {
+#ifdef IPLUG_WEBMCP
+  mCanvas.set("_iplugGraphics", val(reinterpret_cast<uintptr_t>(this)));
+#endif
+
   // Window-level events always work
   emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, 1, key_callback);
   emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, 1, key_callback);
@@ -970,9 +1004,6 @@ void IGraphicsWeb::RegisterCanvasEvents()
       var pGraphics = $0;
       var canvas = Module.canvas;
       if (!canvas) return;
-
-      // Store reference for cleanup
-      canvas._iplugGraphics = pGraphics;
 
       canvas.addEventListener('mousedown', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 0, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
@@ -1041,6 +1072,10 @@ void IGraphicsWeb::RegisterCanvasEvents()
 
 void IGraphicsWeb::UnregisterCanvasEvents()
 {
+#ifdef IPLUG_WEBMCP
+  if (!mCanvas.isUndefined() && !mCanvas.isNull())
+    mCanvas.delete_("_iplugGraphics");
+#endif
   const char* target = mCanvasSelector.c_str();
 
   emscripten_set_mousedown_callback(target, this, 1, nullptr);
@@ -1073,9 +1108,7 @@ void* IGraphicsWeb::OpenWindow(void* pHandle)
   attr.depth = true;
   attr.antialias = true;
   attr.alpha = true;
-  // Capture is URL opt-in because preserveDrawingBuffer can reduce WebGL
-  // presentation throughput in regular production plugin embeds.
-  attr.preserveDrawingBuffer = iplug_wasm_capture_bridge_enabled();
+  attr.preserveDrawingBuffer = iplug_wasm_preserve_drawing_buffer(IPLUG_WASM_PRESERVE_DRAWING_BUFFER_DEFAULT);
 //  attr.explicitSwapControl = 1;
 
   EMSCRIPTEN_WEBGL_CONTEXT_HANDLE ctx;
@@ -1083,7 +1116,7 @@ void* IGraphicsWeb::OpenWindow(void* pHandle)
   if (mInShadowDOM)
   {
     // Shadow DOM: create context via JS since CSS selectors don't work
-    ctx = createWebGLContextForShadowDOM();
+    ctx = createWebGLContextForShadowDOM(attr.preserveDrawingBuffer ? 1 : 0);
   }
   else
   {
@@ -1248,7 +1281,7 @@ void IGraphicsWeb::PromptForDirectory(WDL_String& path, IFileDialogCompletionHan
   // inputEl.call<void>("addEventListener", std::string("onChange"), val::module_property("file_dialog_callback"), false);
 }
 
-bool IGraphicsWeb::PromptForColor(IColor& color, const char* str, IColorPickerHandlerFunc func)
+bool IGraphicsWeb::CreatePlatformColorPicker(IColor& color, const char* str, IColorPickerHandlerFunc func)
 {
   ReleaseMouseCapture();
 
@@ -1334,46 +1367,7 @@ void IGraphicsWeb::CreatePlatformTextEntry(int paramIdx, const IText& text, cons
 
 namespace
 {
-  void AppendJsonString(std::string& out, const char* str)
-  {
-    out.push_back('"');
-
-    if (!str)
-    {
-      out.push_back('"');
-      return;
-    }
-
-    for (const char* p = str; *p; ++p)
-    {
-      const unsigned char c = static_cast<unsigned char>(*p);
-
-      switch (c)
-      {
-        case '\\': out += "\\\\"; break;
-        case '"': out += "\\\""; break;
-        case '\b': out += "\\b"; break;
-        case '\f': out += "\\f"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-          if (c < 0x20)
-          {
-            char esc[8];
-            std::snprintf(esc, sizeof(esc), "\\u%04x", c);
-            out += esc;
-          }
-          else
-          {
-            out.push_back(static_cast<char>(c));
-          }
-          break;
-      }
-    }
-
-    out.push_back('"');
-  }
+  // JSON string escaping uses the shared writer helpers (IPlugJSON.h via IGraphicsJSON.h)
 
   std::string GetPopupMenuItemText(IPopupMenu& menu, int itemIdx, IPopupMenu::Item& item)
   {
@@ -1629,8 +1623,8 @@ void iGraphicsMouseCallback(void* pGraphics, int eventType, double x, double y, 
   IMouseInfo info;
   info.x = x / scale;
   info.y = y / scale;
-  info.dX = dx;
-  info.dY = dy;
+  info.dX = dx / scale;
+  info.dY = dy / scale;
   info.ms = {(buttons & 1) != 0, (buttons & 2) != 0, static_cast<bool>(shift), static_cast<bool>(ctrl), static_cast<bool>(alt)};
   std::vector<IMouseInfo> list{info};
 

@@ -74,6 +74,7 @@ BEGIN_IGRAPHICS_NAMESPACE
 class IControl;
 class IPopupMenuControl;
 class ITextEntryControl;
+class IColorPickerControl;
 class ICornerResizerControl;
 class IFPSDisplayControl;
 class IBubbleControl;
@@ -896,12 +897,14 @@ public:
    * @param completionHandler an IFileDialogCompletionHandlerFunc that will be called when a file is selected or the dialog is cancelled. Only the path argument will be populated. */
   virtual void PromptForDirectory(WDL_String& dir, IFileDialogCompletionHandlerFunc completionHandler = nullptr) = 0;
 
-  /** Create a platform color chooser dialog. NOTE: this method will block the main thread
-   * @param color When a color is chosen the IColor referenced will be updated with the new color
-   * @param str The text to display in the dialog box e.g. "Please choose a color... (Windows only)"
-   * @param IColorPickerHandlerFunc func callback for asynchronous color pickers
-   * @return /c true if prompt completed successfully */
-  virtual bool PromptForColor(IColor& color, const char* str = "", IColorPickerHandlerFunc func = nullptr) = 0;
+  /** Prompt the user to choose a color. If an IColorPickerControl has been attached (see AttachColorPickerControl()) it is opened,
+   * otherwise the platform color chooser is used. NOTE: on some platforms this method will block the main thread
+   * @param color The color to start with. The platform pickers that block update it when a color is chosen. Use func for the others
+   * @param str The text to display in the dialog box e.g. "Please choose a color..." (Windows, Linux and the IColorPickerControl only)
+   * @param func A callback that is called with the chosen color. For the asynchronous pickers (macOS, web, and the IColorPickerControl) it is called every time the color changes
+   * @param anchorArea The area that the IColorPickerControl's popover points to, e.g. the bounds of the control that opened it. If empty, the place that was last clicked is used. The platform pickers ignore it
+   * @return \c true if a color was chosen with a picker that blocks, or if an asynchronous picker was opened */
+  bool PromptForColor(IColor& color, const char* str = "", IColorPickerHandlerFunc func = nullptr, const IRECT& anchorArea = IRECT());
 
   /** Open a URL in the platform's default browser
    * @param url CString specifying the URL to open
@@ -1003,6 +1006,13 @@ protected:
    * @param isAsync This gets set true on platforms where popupmenu creation is asyncronous
    * @return A ptr to the chosen IPopupMenu or nullptr in the case of async or dismissed menu */
   virtual IPopupMenu* CreatePlatformPopupMenu(IPopupMenu& menu, const IRECT bounds, bool& isAsync) = 0;
+
+  /** Create a platform color chooser dialog \see PromptForColor()
+   * @param color When a color is chosen with a picker that blocks, the IColor referenced will be updated with the new color
+   * @param str The text to display in the dialog box e.g. "Please choose a color..." (Windows and Linux only)
+   * @param func A callback for the chosen color. Asynchronous pickers call it every time the color changes
+   * @return \c true if a color was chosen with a picker that blocks, or if an asynchronous picker was opened */
+  virtual bool CreatePlatformColorPicker(IColor& color, const char* str, IColorPickerHandlerFunc func) = 0;
   
 #pragma mark - Base implementation
 public:
@@ -1390,6 +1400,18 @@ public:
   
   /** Remove the IGraphics text entry, use platform text entry if available */
   void RemoveTextEntryControl();
+
+  /** Attach a color picker that is drawn by IGraphics, to override the platform color picker \see PromptForColor()
+   * @param text The text style for the picker's title and hex code
+   * @param showAlpha If \c true the picker has a bar to choose the opacity */
+  void AttachColorPickerControl(const IText& text = DEFAULT_TEXT, bool showAlpha = true);
+
+  /** Attach your own color picker, a control that inherits from IColorPickerControl, to override the platform color picker
+   * @param pControl The control, which is owned by the graphics context from then on */
+  void AttachColorPickerControl(IColorPickerControl* pControl);
+
+  /** Remove the IGraphics color picker, use the platform color picker if available */
+  void RemoveColorPickerControl();
   
   /** Attach the default control to show text as a control changes*/
   void AttachBubbleControl(const IText& text = DEFAULT_TEXT);
@@ -1486,6 +1508,9 @@ public:
   
   /** @return Pointer to the special text entry control, if one has been attached */
   ITextEntryControl* GetTextEntryControl() { return mTextEntryControl.get(); }
+
+  /** @return Pointer to the special color picker control, if one has been attached */
+  IColorPickerControl* GetColorPickerControl() { return mColorPickerControl.get(); }
   
   /** @return Pointer to the special bubble control at index i, if one has been attached */
   IBubbleControl* GetBubbleControl(int i = 0) { return mBubbleControls.Get(i); }
@@ -1868,12 +1893,13 @@ private:
   WDL_PtrList<IControl> mControls;
   std::unordered_map<int, IControl*> mCtrlTags;
 
-  // Order (front-to-back) ToolTip / PopUp / TextEntry / LiveEdit / Corner / PerfDisplay
+  // Order (front-to-back) ToolTip / PopUp / TextEntry / ColorPicker / LiveEdit / Corner / PerfDisplay
   std::unique_ptr<ICornerResizerControl> mCornerResizer;
   WDL_PtrList<IBubbleControl> mBubbleControls;
   std::unique_ptr<IPopupMenuControl> mPopupControl;
   std::unique_ptr<IFPSDisplayControl> mPerfDisplay;
   std::unique_ptr<ITextEntryControl> mTextEntryControl;
+  std::unique_ptr<IColorPickerControl> mColorPickerControl;
   std::unique_ptr<IControl> mLiveEdit;
   
   IPopupMenu mPromptPopupMenu;

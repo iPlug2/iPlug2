@@ -15,6 +15,7 @@ iplug_add_plugin(${PROJECT_NAME}
     IconsFontaudio.h
     IconsForkAwesome.h
     resources/resource.h
+    ${IPLUG2_DIR}/WDL/fft.c
   RESOURCES
     resources/fonts/Roboto-Regular.ttf
     resources/fonts/fontaudio.ttf

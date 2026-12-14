@@ -15,6 +15,7 @@
 #include "IGraphicsAccessibility.h"
 #include "IGraphics.h"
 #include "IControl.h"
+#include "IColorPickerControl.h"
 #include "IPlugPluginBase.h"
 
 #include <cstdlib>
@@ -80,7 +81,8 @@ IControl* IGraphicsAccessibility::GetControlForNode(accesskit_node_id id, int& n
   for (auto& entry : mControlIds)
   {
     // The control may have been removed since the tree was last updated
-    if (entry.second == controlId && (mGraphics.GetControlIdx(entry.first) >= 0 || entry.first == mGraphics.GetPopupMenuControl()))
+    if (entry.second == controlId && (mGraphics.GetControlIdx(entry.first) >= 0 || entry.first == mGraphics.GetPopupMenuControl()
+                                      || entry.first == static_cast<IControl*>(mGraphics.GetColorPickerControl())))
       return entry.first;
   }
 
@@ -111,12 +113,20 @@ void IGraphicsAccessibility::BuildSnapshot(std::vector<Node>& nodes, accesskit_n
   std::unordered_map<IControl*, uint32_t> controlIds;
   IAccessibleNodeList controlNodeList;
 
-  // N.B. a pop-up menu that is drawn by IGraphics is not in the control stack. While it is open it is modal
-  IControl* pPopupMenu = mGraphics.GetPopupMenuControl();
+  // N.B. a pop-up menu or a color picker that is drawn by IGraphics is not in the control stack. While it is open it is modal
+  std::vector<IControl*> specialControls;
 
-  for (int i = 0; i < nControls + (pPopupMenu ? 1 : 0); i++)
+  if (IControl* pColorPicker = static_cast<IControl*>(mGraphics.GetColorPickerControl()))
+    specialControls.push_back(pColorPicker);
+
+  if (IControl* pPopupMenu = mGraphics.GetPopupMenuControl())
+    specialControls.push_back(pPopupMenu);
+
+  const int nSpecialControls = static_cast<int>(specialControls.size());
+
+  for (int i = 0; i < nControls + nSpecialControls; i++)
   {
-    IControl* pControl = i < nControls ? mGraphics.GetControl(i) : pPopupMenu;
+    IControl* pControl = i < nControls ? mGraphics.GetControl(i) : specialControls[i - nControls];
 
     // While a control is modal, only it and its children are exposed
     if (pControl->IsHidden() || !mGraphics.ControlIsInModalScope(pControl))

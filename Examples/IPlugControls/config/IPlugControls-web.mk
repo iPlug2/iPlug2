@@ -6,7 +6,8 @@ include ../../../common-web.mk
 
 SRC += $(PROJECT_ROOT)/IPlugControls.cpp
 
-# WAM_SRC +=
+# FFT library for the spectrum analyzers (DSP side only)
+WAM_SRC += $(WDL_PATH)/fft.c
 
 # WAM_CFLAGS +=
 

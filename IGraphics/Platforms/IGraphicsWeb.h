@@ -16,6 +16,7 @@
 #include <emscripten/html5.h>
 
 #include <utility>
+#include <vector>
 #include <string>
 
 #include "IPlugPlatform.h"
@@ -80,7 +81,6 @@ public:
   
   void PromptForFile(WDL_String& filename, WDL_String& path, EFileAction action, const char* ext, IFileDialogCompletionHandlerFunc completionHandler) override;
   void PromptForDirectory(WDL_String& path, IFileDialogCompletionHandlerFunc completionHandler) override;
-  bool PromptForColor(IColor& color, const char* str, IColorPickerHandlerFunc func) override;
   bool OpenURL(const char* url, const char* msgWindowTitle, const char* confirmMsg, const char* errMsgOnFailure) override;
 
   bool PlatformSupportsMultiTouch() const override { return true; }
@@ -95,6 +95,7 @@ public:
   
 protected:
   IPopupMenu* CreatePlatformPopupMenu(IPopupMenu& menu, const IRECT bounds, bool& isAsync) override;
+  bool CreatePlatformColorPicker(IColor& color, const char* str, IColorPickerHandlerFunc func) override;
   void CreatePlatformTextEntry(int paramIdx, const IText& text, const IRECT& bounds, int length, const char* str) override;
     
 private:
@@ -116,3 +117,14 @@ private:
 
 END_IGRAPHICS_NAMESPACE
 END_IPLUG_NAMESPACE
+
+// Instance registry for multi-instance support (Shadow DOM / web components).
+// Defined in IGraphicsWeb.cpp so that builds which compile IGraphicsWeb.cpp
+// without an IGraphics plugin (e.g. the WebView UI module) still link.
+extern std::vector<iplug::igraphics::IGraphicsWeb*> gGraphicsInstances;
+void RegisterGraphicsInstance(iplug::igraphics::IGraphicsWeb* pGraphics);
+void UnregisterGraphicsInstance(iplug::igraphics::IGraphicsWeb* pGraphics);
+
+// Canvas event entry points defined in IGraphicsWeb.cpp (CSS pixel coordinates)
+extern "C" void iGraphicsMouseCallback(void* pGraphics, int eventType, double x, double y, double dx, double dy, int buttons, int button, int shift, int ctrl, int alt);
+extern "C" void iGraphicsWheelCallback(void* pGraphics, double x, double y, double deltaY, int shift, int ctrl, int alt);

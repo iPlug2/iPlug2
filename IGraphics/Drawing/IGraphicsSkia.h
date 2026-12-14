@@ -16,9 +16,10 @@
 #pragma warning( disable : 4244 )
 #include "include/core/SkSurface.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathBuilder.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkImage.h"
-#include "include/gpu/GrDirectContext.h"
+#include "include/gpu/ganesh/GrDirectContext.h"
 #pragma warning( pop )
 
 namespace skia::textlayout {
@@ -64,21 +65,21 @@ public:
 
   void DrawBitmap(const IBitmap& bitmap, const IRECT& dest, int srcX, int srcY, const IBlend* pBlend) override;
 
-  void PathClear() override { mMainPath.reset(); }
+  void PathClear() override { mMainPath.reset().setIsVolatile(true); }
   void PathClose() override { mMainPath.close(); }
   void PathArc(float cx, float cy, float r, float a1, float a2, EWinding winding) override;
 
-  void PathMoveTo(float x, float y) override { mMainPath.moveTo(mMatrix.mapXY(x, y)); }
-  void PathLineTo(float x, float y) override { mMainPath.lineTo(mMatrix.mapXY(x, y)); }
+  void PathMoveTo(float x, float y) override { mMainPath.moveTo(mMatrix.mapPoint({x, y})); }
+  void PathLineTo(float x, float y) override { mMainPath.lineTo(mMatrix.mapPoint({x, y})); }
 
   void PathCubicBezierTo(float x1, float y1, float x2, float y2, float x3, float y3) override
   {
-    mMainPath.cubicTo(mMatrix.mapXY(x1, y1), mMatrix.mapXY(x2, y2), mMatrix.mapXY(x3, y3));
+    mMainPath.cubicTo(mMatrix.mapPoint({x1, y1}), mMatrix.mapPoint({x2, y2}), mMatrix.mapPoint({x3, y3}));
   }
     
   void PathQuadraticBezierTo(float cx, float cy, float x2, float y2) override
   {
-    mMainPath.quadTo(mMatrix.mapXY(cx, cy), mMatrix.mapXY(x2, y2));
+    mMainPath.quadTo(mMatrix.mapPoint({cx, cy}), mMatrix.mapPoint({x2, y2}));
   }
     
   void PathStroke(const IPattern& pattern, float thickness, const IStrokeOptions& options, const IBlend* pBlend) override;
@@ -154,7 +155,7 @@ private:
     
   sk_sp<SkSurface> mSurface;
   SkCanvas* mCanvas = nullptr;
-  SkPath mMainPath;
+  SkPathBuilder mMainPath;
   SkMatrix mMatrix;
   SkMatrix mClipMatrix;
   SkMatrix mFinalMatrix;
