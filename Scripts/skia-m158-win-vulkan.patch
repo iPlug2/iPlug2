@@ -1,0 +1,20 @@
+--- a/gn/skia.gni
++++ b/gn/skia.gni
+@@ -149,3 +149,3 @@
+-  skia_use_vulkan = false
++  skia_use_vulkan = is_win
+   skia_build_fuzzers = false
+   skia_provide_default_fuzz_engine = true
+--- a/src/gpu/graphite/vk/VulkanCaps.cpp
++++ b/src/gpu/graphite/vk/VulkanCaps.cpp
+@@ -822,4 +822,10 @@
+             continue;
+         }
++        // These two-plane formats require Vulkan 1.3 or EXT_ycbcr_2plane_444_formats.
++        // iPlug2 does not enable that optional extension on older devices.
++        if (properties.apiVersion < VK_API_VERSION_1_3 &&
++            (format == TextureFormat::kYUV8_P2_444 || format == TextureFormat::kYUV10x6_P2_444)) {
++            continue;
++        }
+         if (format == TextureFormat::kRGBA10x6 && disableRGBA10x6) {
+             continue;

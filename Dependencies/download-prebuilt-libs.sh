@@ -6,7 +6,8 @@ if [ "$1" == "" ]; then
   ZIP_FILE=IPLUG2_DEPS_MAC
   FOLDER=mac
   elif [ "$(expr substr $(uname -s) 1 5)" == "Linux" ]; then
-  exit
+  ZIP_FILE=IPLUG2_DEPS_LINUX
+  FOLDER=linux
   else
   ZIP_FILE=IPLUG2_DEPS_WIN
   FOLDER=win
@@ -20,10 +21,14 @@ elif [ "$1" == "ios" ]; then
 elif [ "$1" == "win" ]; then
   ZIP_FILE=IPLUG2_DEPS_WIN
   FOLDER=win
+elif [ "$1" == "linux" ]; then
+  ZIP_FILE=IPLUG2_DEPS_LINUX
+  FOLDER=linux
 fi
 
-
-curl https://github.com/iPlug2/iPlug2/releases/download/deps-skia-m158/$ZIP_FILE.zip -L -J -O
+# IPLUG2_DEPS_URL overrides the release, e.g. to test a locally built archive (file:///path/to/dir)
+DEPS_URL=${IPLUG2_DEPS_URL:-https://github.com/iPlug2/iPlug2/releases/download/deps-skia-m158}
+curl -fL -o $ZIP_FILE.zip $DEPS_URL/$ZIP_FILE.zip
 if [ ! -d Build ]; then 
   mkdir Build
 fi
@@ -32,7 +37,8 @@ if [ -d Build/$FOLDER ]; then
   rm -r Build/$FOLDER
 fi
 
-if [ -d Build/src ]; then 
+# The Linux archive keeps its Skia headers in Build/linux/src
+if [ "$FOLDER" != "linux" ] && [ -d Build/src ]; then 
   rm -r Build/src
 fi
 
