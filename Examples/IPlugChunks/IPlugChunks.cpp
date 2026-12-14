@@ -93,6 +93,7 @@ void IPlugChunks::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 #if IPLUG_EDITOR
 void IPlugChunks::OnUIOpen()
 {
+  Plugin::OnUIOpen(); // sends the current parameter values to the controls
   UpdateUIControls();
 }
 
