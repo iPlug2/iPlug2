@@ -74,5 +74,35 @@ int main()
   g.GetLayerBitmapData(layer, data);
   CHECK(data.GetSize() == 40000);
   CHECK(pixel(50, 50)[3] > pixel(19, 50)[3] && pixel(19, 50)[3] > 0);
+  // A reused layout must still honor placement and font size.
+  const IRECT area(0, 0, 100, 100);
+  IRECT left = area, right = area, large = area;
+  const float width = g.MeasureText(IText(16).WithAlign(EAlign::Near), "Gain", left);
+  CHECK(width > 0.f && left.L == area.L);
+  CHECK(g.MeasureText(IText(16).WithAlign(EAlign::Far), "Gain", right) > 0.f);
+  CHECK(right.R == area.R && right.L > left.L);
+  CHECK(g.MeasureText(IText(32), "Gain", large) > width * 1.8f);
+
+  // Reuse a caller-owned buffer and exceed the bounded label cache.
+  char label[32];
+  for (int i = 0; i < 96; ++i)
+  {
+    snprintf(label, sizeof(label), "Gain %d", i);
+    IRECT r = area;
+    CHECK(g.MeasureText(IText(16), label, r) > width);
+  }
+  IRECT again = area;
+  CHECK(fabsf(g.MeasureText(IText(16), "Gain", again) - width) < 0.001f);
+
+  // A reused brush must reset opacity as well as color.
+  g.StartLayer(nullptr, area);
+  IBlend faded(EBlend::Default, 0.25f);
+  g.FillRect(COLOR_RED, IRECT(0, 0, 50, 100), &faded);
+  g.FillRect(COLOR_BLUE, IRECT(50, 0, 100, 100));
+  layer = g.EndLayer();
+  g.GetLayerBitmapData(layer, data);
+  CHECK(data.GetSize() == 40000);
+  CHECK(pixel(10, 10)[3] >= 63 && pixel(10, 10)[3] <= 65);
+  CHECK(pixel(75, 10)[2] == 255 && pixel(75, 10)[3] == 255);
   return 0;
 }
