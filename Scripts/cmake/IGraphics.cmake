@@ -376,7 +376,9 @@ endif()
 if(NOT TARGET iPlug2::IGraphics::Skia)
   add_library(iPlug2::IGraphics::Skia INTERFACE IMPORTED)
   target_link_libraries(iPlug2::IGraphics::Skia INTERFACE iPlug2::IGraphics)
-  target_compile_definitions(iPlug2::IGraphics::Skia INTERFACE IGRAPHICS_SKIA)
+  # The prebuilt Skia libraries are Release builds: keep the headers' ABI (SkRefCnt etc.) in
+  # Release mode even when the consuming plug-in is built in Debug mode.
+  target_compile_definitions(iPlug2::IGraphics::Skia INTERFACE IGRAPHICS_SKIA SK_RELEASE)
   # Skia's public headers (chrome/m158) use C++20 features such as std::span and <bit>.
   # Keep u8"" literals as const char* (C++17 behaviour), so existing plugin code still builds.
   target_compile_features(iPlug2::IGraphics::Skia INTERFACE cxx_std_20)
@@ -389,6 +391,9 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
     set(IPLUG_SKIA_LINUX_DIR "${DEPS_DIR}/Build/linux" CACHE PATH
       "Linux Skia installation (src/skia headers and lib archives)")
     set(SKIA_PATH "${IPLUG_SKIA_LINUX_DIR}/src/skia")
+  elseif(WIN32)
+    set(IPLUG_SKIA_WIN_DIR "${DEPS_DIR}/Build" CACHE PATH "Windows Skia tree containing src/skia and win")
+    set(SKIA_PATH "${IPLUG_SKIA_WIN_DIR}/src/skia")
   else()
     set(SKIA_PATH ${DEPS_DIR}/Build/src/skia)
   endif()
@@ -407,11 +412,16 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
   )
 
   if(WIN32)
-    set(SKIA_LIB_PATH ${SKIA_PATH}/out/Release-x64)
-    target_link_libraries(iPlug2::IGraphics::Skia INTERFACE
-      ${SKIA_LIB_PATH}/skia.lib
-      ${SKIA_LIB_PATH}/svg.lib
-    )
+    set(SKIA_ARCH "${CMAKE_VS_PLATFORM_NAME}")
+    if(NOT SKIA_ARCH)
+      set(SKIA_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    if(SKIA_ARCH MATCHES "^(AMD64|amd64|x86_64)$")
+      set(SKIA_ARCH x64)
+    endif()
+    set(SKIA_LIB_PATH "${IPLUG_SKIA_WIN_DIR}/win/${SKIA_ARCH}/$<IF:$<CONFIG:Debug>,Debug,Release>")
+    target_link_directories(iPlug2::IGraphics::Skia INTERFACE "${SKIA_LIB_PATH}")
+    target_link_libraries(iPlug2::IGraphics::Skia INTERFACE skia.lib svg.lib)
   elseif(APPLE)
     set(SKIA_LIB_PATH ${DEPS_DIR}/Build/mac/lib)
     target_link_libraries(iPlug2::IGraphics::Skia INTERFACE
@@ -423,14 +433,12 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
       ${SKIA_LIB_PATH}/libskunicode_icu.a
     )
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND IGRAPHICS_BACKEND STREQUAL "SKIA")
-    if(NOT IGRAPHICS_RENDERER STREQUAL "CPU" AND NOT IGRAPHICS_RENDERER STREQUAL "GL3")
-      message(FATAL_ERROR "Skia on Linux requires IGRAPHICS_RENDERER=GL3 or CPU.")
+    if(NOT IGRAPHICS_RENDERER MATCHES "^(CPU|GL3|VULKAN)$")
+      message(FATAL_ERROR "Skia on Linux requires IGRAPHICS_RENDERER=GL3, CPU or VULKAN.")
     endif()
     # Use archives built from the same Skia revision as the headers. System
     # packages commonly ship an incompatible Skia API or omit the modules.
-    # build-skia-linux.sh builds Release archives. Keep the headers' ABI in
-    # Release mode even when the consuming plugin is built in Debug mode.
-    target_compile_definitions(iPlug2::IGraphics::Skia INTERFACE SK_RELEASE)
+    # build-skia-linux.sh builds Release archives (SK_RELEASE is set above).
     set(SKIA_LIB_PATH "${IPLUG_SKIA_LINUX_DIR}/lib")
     set(SKIA_LINUX_LIBS svg skparagraph skshaper skunicode_icu skunicode_core skia)
     if(NOT EXISTS "${SKIA_PATH}/include/core/SkSurface.h")
@@ -447,6 +455,14 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
     pkg_check_modules(SKIA_EXPAT REQUIRED IMPORTED_TARGET expat)
     target_link_libraries(iPlug2::IGraphics::Skia INTERFACE
       PkgConfig::SKIA_FONTCONFIG PkgConfig::SKIA_EXPAT)
+  endif()
+
+  # Skia Graphite with Vulkan (Windows and Linux). The Vulkan loader is opened at
+  # runtime, so the plug-in still loads without it and falls back to Skia CPU.
+  if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(iPlug2::IGraphics::Skia::Vulkan INTERFACE IMPORTED)
+    target_compile_definitions(iPlug2::IGraphics::Skia::Vulkan INTERFACE IGRAPHICS_VULKAN)
+    target_link_libraries(iPlug2::IGraphics::Skia::Vulkan INTERFACE iPlug2::IGraphics::Skia ${CMAKE_DL_LIBS})
   endif()
 endif()
 
@@ -481,6 +497,11 @@ if(NOT TARGET iPlug2::IGraphics::Skia::GL3)
     target_link_libraries(iPlug2::IGraphics::Skia::GL3 INTERFACE
       "-framework OpenGL"
     )
+  elseif(WIN32)
+    target_include_directories(iPlug2::IGraphics::Skia::GL3 INTERFACE
+      ${IGRAPHICS_DEPS_DIR}/glad_GL3/include
+      ${IGRAPHICS_DEPS_DIR}/glad_GL3/src)
+    target_link_libraries(iPlug2::IGraphics::Skia::GL3 INTERFACE opengl32)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(iPlug2::IGraphics::Skia::GL3 INTERFACE
       ${IGRAPHICS_DEPS_DIR}/glad_GL3/include)
@@ -590,9 +611,11 @@ endif()
 
 # Renderer selection with platform-aware defaults
 # NANOVG supports: GL2, GL3, METAL (Metal is macOS/iOS only)
-# SKIA supports: GL3, METAL, CPU
+# SKIA supports: GL3, METAL, CPU, VULKAN (Windows and Linux)
 if(NOT DEFINED IGRAPHICS_RENDERER)
-  if(WIN32)
+  if(WIN32 AND IGRAPHICS_BACKEND STREQUAL "SKIA")
+    set(DEFAULT_RENDERER "GL3")
+  elseif(WIN32)
     set(DEFAULT_RENDERER "GL2")
   elseif(APPLE OR IOS)
     set(DEFAULT_RENDERER "METAL")
@@ -604,12 +627,20 @@ if(NOT DEFINED IGRAPHICS_RENDERER)
     set(DEFAULT_RENDERER "GL2")
   endif()
   set(IGRAPHICS_RENDERER "${DEFAULT_RENDERER}" CACHE STRING "IGraphics renderer")
-  set_property(CACHE IGRAPHICS_RENDERER PROPERTY STRINGS "GL2" "GL3" "METAL" "CPU")
+  set_property(CACHE IGRAPHICS_RENDERER PROPERTY STRINGS "GL2" "GL3" "METAL" "CPU" "VULKAN")
 endif()
 
 # Construct IGRAPHICS_LIB target based on selections
 if(NOT DEFINED IGRAPHICS_LIB)
-  if(IGRAPHICS_BACKEND STREQUAL "SKIA")
+  if(IGRAPHICS_RENDERER STREQUAL "VULKAN")
+    if(NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") OR NOT IGRAPHICS_BACKEND STREQUAL "SKIA")
+      message(FATAL_ERROR "VULKAN requires the SKIA backend on Windows or Linux")
+    endif()
+    if(NOT EXISTS "${SKIA_PATH}/src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h")
+      message(FATAL_ERROR "VULKAN requires Skia m158 built with Graphite, Vulkan and its VMA headers. See Documentation/SkiaGraphiteWindows.md or Documentation/SkiaGraphiteLinux.md.")
+    endif()
+    set(IGRAPHICS_LIB iPlug2::IGraphics::Skia::Vulkan)
+  elseif(IGRAPHICS_BACKEND STREQUAL "SKIA")
     if(IGRAPHICS_RENDERER STREQUAL "CPU")
       set(IGRAPHICS_LIB iPlug2::IGraphics::Skia::CPU)
     elseif(IGRAPHICS_RENDERER STREQUAL "GL3")

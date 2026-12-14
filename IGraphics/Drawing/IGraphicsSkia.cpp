@@ -29,8 +29,19 @@
 #include "modules/skunicode/include/SkUnicode_icu.h"
 #endif
 #pragma warning( pop )
-#include "include/gpu/ganesh/SkSurfaceGanesh.h"
-#include "include/gpu/ganesh/GrBackendSurface.h"
+#if defined IGRAPHICS_SKIA_GRAPHITE
+  #include "include/gpu/graphite/BackendTexture.h"
+  #include "include/gpu/graphite/ContextOptions.h"
+  #include "include/gpu/graphite/GraphiteTypes.h"
+  #include "include/gpu/graphite/Image.h"
+  #include "include/gpu/graphite/ImageProvider.h"
+  #include "include/gpu/graphite/Recording.h"
+  #include "include/gpu/graphite/Surface.h"
+  #include <unordered_map>
+#else
+  #include "include/gpu/ganesh/SkSurfaceGanesh.h"
+  #include "include/gpu/ganesh/GrBackendSurface.h"
+#endif
 
 #if defined OS_MAC || defined OS_IOS
   #include "include/utils/mac/SkCGUtils.h"
@@ -42,9 +53,14 @@
     // even though this is a .cpp we are in an objc(pp) compilation unit
     #import <Metal/Metal.h>
     #import <QuartzCore/CAMetalLayer.h>
-    #include "include/gpu/ganesh/mtl/GrMtlBackendContext.h"
-    #include "include/gpu/ganesh/mtl/GrMtlDirectContext.h"
-    #include "include/gpu/ganesh/mtl/GrMtlBackendSurface.h"
+    #if defined IGRAPHICS_SKIA_GRAPHITE
+      #include "include/gpu/graphite/mtl/MtlBackendContext.h"
+      #include "include/gpu/graphite/mtl/MtlGraphiteTypes.h"
+    #else
+      #include "include/gpu/ganesh/mtl/GrMtlBackendContext.h"
+      #include "include/gpu/ganesh/mtl/GrMtlDirectContext.h"
+      #include "include/gpu/ganesh/mtl/GrMtlBackendSurface.h"
+    #endif
   #elif !defined IGRAPHICS_CPU
     #error Define either IGRAPHICS_GL2, IGRAPHICS_GL3, IGRAPHICS_METAL, or IGRAPHICS_CPU for IGRAPHICS_SKIA with OS_MAC
   #endif
@@ -53,6 +69,9 @@
 
 #elif defined OS_WIN
   #include "include/ports/SkTypeface_win.h"
+  #if defined IGRAPHICS_VULKAN
+    #include "IGraphicsSkiaVulkan.h"
+  #endif
 
   #pragma comment(lib, "skia.lib")
 
@@ -67,6 +86,9 @@
 #elif defined OS_LINUX
   #include "include/ports/SkFontMgr_fontconfig.h"
   #include "include/ports/SkFontScanner_FreeType.h"
+  #if defined IGRAPHICS_VULKAN
+    #include "IGraphicsSkiaVulkan.h"
+  #endif
 #endif
 
 #if defined IGRAPHICS_GL
@@ -153,6 +175,64 @@ IGraphicsSkia::Bitmap::Bitmap(sk_sp<SkImage> image, double sourceScale)
 
   SetBitmap(&mDrawable, mDrawable.mImage->width(), mDrawable.mImage->height(), sourceScale, 1.f);
 }
+
+#if defined IGRAPHICS_SKIA_GRAPHITE
+/** Graphite needs CPU-backed images (decoded bitmaps, raster layers) to be uploaded to textures
+ * before they can be drawn. This provider caches the uploads by image ID, so static bitmaps are
+ * uploaded once rather than every time they are drawn. Entries that are not used for a number of
+ * frames are purged, which bounds the memory used by images whose content changes (e.g. snapshots
+ * of cacheable raster layers). */
+class IGraphicsSkia::GraphiteImageProvider : public skgpu::graphite::ImageProvider
+{
+public:
+  static constexpr uint64_t kMaxUnusedFrames = 120;
+
+  sk_sp<SkImage> findOrCreate(skgpu::graphite::Recorder* pRecorder, const SkImage* pImage, SkImage::RequiredProperties props) override
+  {
+    const uint64_t key = (static_cast<uint64_t>(pImage->uniqueID()) << 1) | (props.fMipmapped ? 1 : 0);
+    auto it = mCache.find(key);
+
+    if (it != mCache.end())
+    {
+      it->second.mLastUsedFrame = mFrame;
+      return it->second.mImage;
+    }
+
+    sk_sp<SkImage> textureImage = SkImages::TextureFromImage(pRecorder, pImage, props);
+
+    if (textureImage)
+      mCache[key] = { textureImage, mFrame };
+
+    return textureImage;
+  }
+
+  /** Call once per frame, after the frame's recording has been snapped */
+  void EndFrame()
+  {
+    for (auto it = mCache.begin(); it != mCache.end();)
+    {
+      if (mFrame - it->second.mLastUsedFrame > kMaxUnusedFrames)
+        it = mCache.erase(it);
+      else
+        ++it;
+    }
+
+    mFrame++;
+  }
+
+  void Clear() { mCache.clear(); }
+
+private:
+  struct Entry
+  {
+    sk_sp<SkImage> mImage;
+    uint64_t mLastUsedFrame;
+  };
+
+  std::unordered_map<uint64_t, Entry> mCache;
+  uint64_t mFrame = 0;
+};
+#endif
 
 struct IGraphicsSkia::Font
 {
@@ -360,8 +440,12 @@ IGraphicsSkia::IGraphicsSkia(IGEditorDelegate& dlg, int w, int h, int fps, float
   
 #if defined IGRAPHICS_CPU
   DBGMSG("IGraphics Skia CPU @ %i FPS\n", fps);
+#elif defined IGRAPHICS_VULKAN
+  DBGMSG("IGraphics Skia Vulkan (Graphite) @ %i FPS\n", fps);
+#elif defined IGRAPHICS_SKIA_GRAPHITE
+  DBGMSG("IGraphics Skia METAL (Graphite) @ %i FPS\n", fps);
 #elif defined IGRAPHICS_METAL
-  DBGMSG("IGraphics Skia METAL @ %i FPS\n", fps);
+  DBGMSG("IGraphics Skia METAL (Ganesh) @ %i FPS\n", fps);
 #elif defined IGRAPHICS_GL
   DBGMSG("IGraphics Skia GL @ %i FPS\n", fps);
 #endif
@@ -435,6 +519,46 @@ void IGraphicsSkia::OnViewInitialized(void* pContext)
   auto glInterface = GrGLMakeNativeInterface();
 #endif
   mGrContext = GrDirectContexts::MakeGL(glInterface);
+#elif defined IGRAPHICS_SKIA_GRAPHITE
+#if defined IGRAPHICS_VULKAN
+  mVulkan = std::make_unique<SkiaVulkanWindow>();
+#if defined OS_WIN
+  mGraphiteContext = mVulkan->Initialize(static_cast<HWND>(GetWindow()));
+#else
+  // The Linux platform passes the X11 Display that owns the editor window.
+  mGraphiteContext = mVulkan->Initialize(static_cast<Display*>(pContext), static_cast<Window>(reinterpret_cast<uintptr_t>(GetWindow())));
+#endif
+#else
+  CAMetalLayer* pMTLLayer = (CAMetalLayer*) pContext;
+  id<MTLDevice> device = pMTLLayer.device;
+  id<MTLCommandQueue> commandQueue = [device newCommandQueue];
+  skgpu::graphite::MtlBackendContext backendContext = {};
+  backendContext.fDevice.retain((CFTypeRef) device);
+  backendContext.fQueue.retain((CFTypeRef) commandQueue);
+  skgpu::graphite::ContextOptions contextOptions;
+  mGraphiteContext = skgpu::graphite::ContextFactory::MakeMetal(backendContext, contextOptions);
+  assert(mGraphiteContext && "Failed to create Skia Graphite Metal context");
+  mMTLDevice = (void*) device;
+  mMTLCommandQueue = (void*) commandQueue;
+  mMTLLayer = pContext;
+#endif
+
+  if (mGraphiteContext)
+  {
+    mGraphiteImageProvider = sk_make_sp<GraphiteImageProvider>();
+    skgpu::graphite::RecorderOptions recorderOptions;
+    recorderOptions.fImageProvider = mGraphiteImageProvider;
+    mGraphiteRecorder = mGraphiteContext->makeRecorder(recorderOptions);
+  }
+
+#if defined IGRAPHICS_VULKAN
+  if (!mGraphiteRecorder)
+  {
+    DBGMSG("Vulkan unavailable, using Skia CPU\n");
+    mGraphiteContext.reset();
+    mVulkan.reset();
+  }
+#endif
 #elif defined IGRAPHICS_METAL
   CAMetalLayer* pMTLLayer = (CAMetalLayer*) pContext;
   id<MTLDevice> device = pMTLLayer.device;
@@ -459,6 +583,28 @@ void IGraphicsSkia::OnViewDestroyed()
   mSurface = nullptr;
   mScreenSurface = nullptr;
   mGrContext = nullptr;
+#elif defined IGRAPHICS_SKIA_GRAPHITE
+  // Flush outstanding work and wait for the GPU, then tear down in dependency order
+  if (mGraphiteContext && mGraphiteRecorder)
+    SubmitGraphiteRecording(true);
+
+  mCanvas = nullptr;
+  mSurface = nullptr;
+  mScreenSurface = nullptr;
+  mGraphiteRecorder = nullptr;
+  if (mGraphiteImageProvider)
+    mGraphiteImageProvider->Clear();
+  mGraphiteImageProvider = nullptr;
+  mGraphiteContext = nullptr;
+#if defined IGRAPHICS_VULKAN
+  mVulkan.reset();
+#else
+  mMTLDrawable = nullptr;
+  [(id<MTLCommandQueue>) mMTLCommandQueue release];
+  mMTLCommandQueue = nullptr;
+  mMTLLayer = nullptr;
+  mMTLDevice = nullptr;
+#endif
 #elif defined IGRAPHICS_METAL
   [(id<MTLCommandQueue>) mMTLCommandQueue release];
   mMTLCommandQueue = nullptr;
@@ -473,34 +619,27 @@ void IGraphicsSkia::DrawResize()
   auto w = static_cast<int>(std::ceil(static_cast<float>(WindowWidth()) * GetScreenScale()));
   auto h = static_cast<int>(std::ceil(static_cast<float>(WindowHeight()) * GetScreenScale()));
   
-#if defined IGRAPHICS_GL || defined IGRAPHICS_METAL
+#if defined IGRAPHICS_SKIA_GRAPHITE
+  if (mGraphiteRecorder)
+  {
+    SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
+    mSurface = SkSurfaces::RenderTarget(mGraphiteRecorder.get(), info);
+  }
+#if defined IGRAPHICS_VULKAN
+  if (mVulkan)
+    mVulkan->Resize(w, h);
+  else
+    mSurface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(w, h));
+#endif
+#elif defined IGRAPHICS_GL || defined IGRAPHICS_METAL
   if (mGrContext.get())
   {
     SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
     mSurface = SkSurfaces::RenderTarget(mGrContext.get(), skgpu::Budgeted::kYes, info);
   }
 #else
-  #ifdef OS_WIN
-    mSurface.reset();
-   
-    const size_t bmpSize = sizeof(BITMAPINFOHEADER) + (w * h * sizeof(uint32_t));
-    mSurfaceMemory.Resize(bmpSize);
-    BITMAPINFO* bmpInfo = reinterpret_cast<BITMAPINFO*>(mSurfaceMemory.Get());
-    ZeroMemory(bmpInfo, sizeof(BITMAPINFO));
-    bmpInfo->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmpInfo->bmiHeader.biWidth = w;
-    bmpInfo->bmiHeader.biHeight = -h; // negative means top-down bitmap. Skia draws top-down.
-    bmpInfo->bmiHeader.biPlanes = 1;
-    bmpInfo->bmiHeader.biBitCount = 32;
-    bmpInfo->bmiHeader.biCompression = BI_RGB;
-    void* pixels = bmpInfo->bmiColors;
-
-    SkImageInfo info = SkImageInfo::Make(w, h, kN32_SkColorType, kPremul_SkAlphaType, nullptr);
-    mSurface = SkSurfaces::WrapPixels(info, pixels, sizeof(uint32_t) * w);
-  #else
-    SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
-    mSurface = SkSurfaces::Raster(info);
-  #endif
+  SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
+  mSurface = SkSurfaces::Raster(info);
 #endif
   if (mSurface)
   {
@@ -538,6 +677,25 @@ void IGraphicsSkia::BeginFrame()
     mScreenSurface = SkSurfaces::WrapBackendRenderTarget(mGrContext.get(), backendRT, kBottomLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, nullptr, nullptr);
     assert(mScreenSurface);
   }
+#elif defined IGRAPHICS_SKIA_GRAPHITE
+  if (mGraphiteRecorder)
+  {
+    mGraphiteContext->checkAsyncWorkCompletion();
+#if defined IGRAPHICS_METAL
+
+    id<CAMetalDrawable> drawable = [(CAMetalLayer*) mMTLLayer nextDrawable];
+    mMTLDrawable = (void*) drawable;
+    mScreenSurface = nullptr;
+
+    if (drawable)
+    {
+      id<MTLTexture> texture = drawable.texture;
+      auto backendTex = skgpu::graphite::BackendTextures::MakeMetal(SkISize::Make((int) texture.width, (int) texture.height), (CFTypeRef) texture);
+      mScreenSurface = SkSurfaces::WrapBackendTexture(mGraphiteRecorder.get(), backendTex, nullptr, nullptr);
+      assert(mScreenSurface);
+    }
+#endif
+  }
 #elif defined IGRAPHICS_METAL
   if (mGrContext.get())
   {
@@ -559,6 +717,28 @@ void IGraphicsSkia::BeginFrame()
   IGraphics::BeginFrame();
 }
 
+#if defined OS_WIN && (defined IGRAPHICS_CPU || defined IGRAPHICS_VULKAN)
+void IGraphicsSkia::PresentRasterFrame()
+{
+  SkPixmap pixels;
+  if (!mSurface || !mSurface->peekPixels(&pixels))
+    return;
+
+  BITMAPINFO info {};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = pixels.width();
+  info.bmiHeader.biHeight = -pixels.height(); // top-down DIB
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  HWND hwnd = static_cast<HWND>(GetWindow());
+  PAINTSTRUCT ps;
+  HDC dc = BeginPaint(hwnd, &ps);
+  StretchDIBits(dc, 0, 0, pixels.width(), pixels.height(), 0, 0, pixels.width(), pixels.height(),
+                pixels.addr(), &info, DIB_RGB_COLORS, SRCCOPY);
+  EndPaint(hwnd, &ps);
+}
+#endif
+
 void IGraphicsSkia::EndFrame()
 {
 #ifdef IGRAPHICS_CPU
@@ -573,15 +753,7 @@ void IGraphicsSkia::EndFrame()
     SkCGDrawBitmap(pCGContext, bmp, 0, 0);
     CGContextRestoreGState(pCGContext);
   #elif defined OS_WIN
-    auto w = WindowWidth() * GetScreenScale();
-    auto h = WindowHeight() * GetScreenScale();
-    BITMAPINFO* bmpInfo = reinterpret_cast<BITMAPINFO*>(mSurfaceMemory.Get());
-    HWND hWnd = (HWND) GetWindow();
-    PAINTSTRUCT ps;
-    HDC hdc = BeginPaint(hWnd, &ps);
-    StretchDIBits(hdc, 0, 0, w, h, 0, 0, w, h, bmpInfo->bmiColors, bmpInfo, DIB_RGB_COLORS, SRCCOPY);
-    ReleaseDC(hWnd, hdc);
-    EndPaint(hWnd, &ps);
+    PresentRasterFrame();
   #elif defined OS_LINUX
     SkPixmap pixels;
     if (mSurface && mSurface->peekPixels(&pixels))
@@ -589,7 +761,44 @@ void IGraphicsSkia::EndFrame()
   #else
     #error NOT IMPLEMENTED
   #endif
-#else // GPU
+#elif defined IGRAPHICS_VULKAN
+  if (mVulkan)
+  {
+    if (!mVulkan->Present(*mGraphiteContext, *mGraphiteRecorder, *mSurface))
+      SubmitGraphiteRecording(false);
+    mGraphiteImageProvider->EndFrame();
+  }
+  else
+  {
+  #if defined OS_WIN
+    PresentRasterFrame();
+  #else
+    SkPixmap pixels;
+    if (mSurface && mSurface->peekPixels(&pixels))
+      PresentCPUFrame(pixels);
+  #endif
+  }
+#elif defined IGRAPHICS_SKIA_GRAPHITE
+  if (!mGraphiteRecorder)
+    return;
+
+  if (mScreenSurface)
+    mSurface->draw(mScreenSurface->getCanvas(), 0.0, 0.0, nullptr);
+
+  // Graphite submits to the same MTLCommandQueue, so the present below is ordered after the draw
+  SubmitGraphiteRecording(false);
+  mGraphiteImageProvider->EndFrame();
+  mScreenSurface = nullptr;
+
+  if (mMTLDrawable)
+  {
+    id<MTLCommandBuffer> commandBuffer = [(id<MTLCommandQueue>) mMTLCommandQueue commandBuffer];
+    commandBuffer.label = @"Present";
+    [commandBuffer presentDrawable:(id<CAMetalDrawable>) mMTLDrawable];
+    [commandBuffer commit];
+    mMTLDrawable = nullptr;
+  }
+#else // GPU (Ganesh)
   mSurface->draw(mScreenSurface->getCanvas(), 0.0, 0.0, nullptr);
 
   if (auto dContext = GrAsDirectContext(mScreenSurface->getCanvas()->recordingContext())) {
@@ -605,6 +814,80 @@ void IGraphicsSkia::EndFrame()
   #endif
 #endif
 }
+
+#if defined IGRAPHICS_VULKAN
+void IGraphicsSkia::RetryPendingPresent()
+{
+  if (!mVulkan || !mVulkan->PresentPending() || !mSurface)
+    return;
+
+  mGraphiteContext->checkAsyncWorkCompletion();
+  if (!mVulkan->Present(*mGraphiteContext, *mGraphiteRecorder, *mSurface))
+    SubmitGraphiteRecording(false);
+}
+#endif
+
+#if defined IGRAPHICS_SKIA_GRAPHITE
+void IGraphicsSkia::SubmitGraphiteRecording(bool syncToCpu)
+{
+  std::unique_ptr<skgpu::graphite::Recording> recording = mGraphiteRecorder->snap();
+
+  if (recording)
+  {
+    skgpu::graphite::InsertRecordingInfo insertInfo;
+    insertInfo.fRecording = recording.get();
+    mGraphiteContext->insertRecording(insertInfo);
+  }
+
+  skgpu::graphite::SubmitInfo submitInfo;
+  submitInfo.fSync = syncToCpu ? skgpu::graphite::SyncToCpu::kYes : skgpu::graphite::SyncToCpu::kNo;
+  mGraphiteContext->submit(submitInfo);
+}
+
+bool IGraphicsSkia::ReadGraphiteSurfacePixels(SkSurface* pSurface, const SkImageInfo& info, void* pData, size_t rowBytes, int x, int y)
+{
+  if (!mGraphiteContext || !mGraphiteRecorder)
+    return false;
+
+  struct ReadContext
+  {
+    const SkImageInfo& mInfo;
+    void* mData;
+    size_t mRowBytes;
+    bool mSuccess = false;
+  } readContext { info, pData, rowBytes };
+
+  const SkIRect srcRect = SkIRect::MakeXYWH(x, y, info.width(), info.height());
+
+  if (!SkIRect::MakeSize(pSurface->imageInfo().dimensions()).contains(srcRect))
+    return false;
+
+  // Make sure all drawing recorded so far is on the GPU before reading back
+  SubmitGraphiteRecording(false);
+
+  mGraphiteContext->asyncRescaleAndReadPixels(pSurface, info, srcRect,
+                                              SkImage::RescaleGamma::kSrc, SkImage::RescaleMode::kNearest,
+                                              [](SkImage::ReadPixelsContext ctx, std::unique_ptr<const SkImage::AsyncReadResult> result) {
+    auto* pReadContext = static_cast<ReadContext*>(ctx);
+    if (result && result->count() == 1)
+    {
+      const auto* pSrc = static_cast<const uint8_t*>(result->data(0));
+      auto* pDst = static_cast<uint8_t*>(pReadContext->mData);
+      const size_t bytesPerRow = pReadContext->mInfo.minRowBytes();
+      for (int row = 0; row < pReadContext->mInfo.height(); row++)
+        memcpy(pDst + row * pReadContext->mRowBytes, pSrc + row * result->rowBytes(0), bytesPerRow);
+      pReadContext->mSuccess = true;
+    }
+  }, &readContext);
+
+  // Blocks until the read has completed and the callback has been called
+  skgpu::graphite::SubmitInfo submitInfo;
+  submitInfo.fSync = skgpu::graphite::SyncToCpu::kYes;
+  mGraphiteContext->submit(submitInfo);
+
+  return readContext.mSuccess;
+}
+#endif
 
 void IGraphicsSkia::DrawBitmap(const IBitmap& bitmap, const IRECT& dest, int srcX, int srcY, const IBlend* pBlend)
 {
@@ -674,7 +957,17 @@ IColor IGraphicsSkia::GetPoint(int x, int y)
 {
   SkBitmap bitmap;
   bitmap.allocPixels(SkImageInfo::MakeN32Premul(1, 1));
+#if defined IGRAPHICS_SKIA_GRAPHITE
+  // Graphite canvases can't read back synchronously
+  if (!mCanvas->readPixels(bitmap, x, y))
+  {
+    SkSurface* pSurface = mCanvas->getSurface();
+    if (pSurface)
+      ReadGraphiteSurfacePixels(pSurface, bitmap.info(), bitmap.getPixels(), bitmap.rowBytes(), x, y);
+  }
+#else
   mCanvas->readPixels(bitmap, x, y);
+#endif
   auto color = bitmap.getColor(0,0);
   return IColor(SkColorGetA(color), SkColorGetR(color), SkColorGetG(color), SkColorGetB(color));
 }
@@ -967,7 +1260,16 @@ APIBitmap* IGraphicsSkia::CreateAPIBitmap(int width, int height, float scale, do
   sk_sp<SkSurface> surface;
   SkImageInfo info = SkImageInfo::MakeN32Premul(width, height);
 
-  #ifndef IGRAPHICS_CPU
+  #if defined IGRAPHICS_SKIA_GRAPHITE
+  if (cacheable || !mGraphiteRecorder)
+  {
+    surface = SkSurfaces::Raster(info);
+  }
+  else
+  {
+    surface = SkSurfaces::RenderTarget(mGraphiteRecorder.get(), info);
+  }
+  #elif !defined IGRAPHICS_CPU
   if (cacheable)
   {
     surface = SkSurfaces::Raster(info);
@@ -1055,7 +1357,12 @@ void IGraphicsSkia::GetLayerBitmapData(const ILayerPtr& layer, RawBitmapData& da
   if (data.GetSize() >= size)
   {
     SkImageInfo info = SkImageInfo::MakeN32Premul(pDrawable->mSurface->width(), pDrawable->mSurface->height());
+#if defined IGRAPHICS_SKIA_GRAPHITE
+    if (!pDrawable->mSurface->readPixels(info, data.Get(), rowBytes, 0, 0))
+      ReadGraphiteSurfacePixels(pDrawable->mSurface.get(), info, data.Get(), rowBytes, 0, 0);
+#else
     pDrawable->mSurface->readPixels(info, data.Get(), rowBytes, 0, 0);
+#endif
   }
 }
 
@@ -1187,6 +1494,8 @@ const char* IGraphicsSkia::GetDrawingAPIStr()
 {
 #ifdef IGRAPHICS_CPU
   return "SKIA | CPU";
+#elif defined IGRAPHICS_VULKAN
+  return mVulkan ? "SKIA | Vulkan (Graphite)" : "SKIA | CPU";
 #elif defined IGRAPHICS_GL2
   return "SKIA | GL2";
 #elif defined IGRAPHICS_GL3

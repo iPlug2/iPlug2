@@ -29,6 +29,12 @@
 #define SVG_USE_SKIA
 #endif
 
+// Skia headers must be compiled with the same SK_DEBUG/SK_RELEASE setting as the Skia library,
+// and the prebuilt Skia libraries are Release builds. See IGraphicsSkia.h
+#if defined IGRAPHICS_SKIA && !defined SK_DEBUG && !defined SK_RELEASE
+  #define SK_RELEASE
+#endif
+
 #ifdef SVG_USE_SKIA
   #pragma warning( push )
   #pragma warning( disable : 4244 )

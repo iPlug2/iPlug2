@@ -276,7 +276,7 @@ iPlug2 provides `${IGRAPHICS_LIB}` which is set based on cache variables, allowi
 | Variable | Options | Default |
 |----------|---------|---------|
 | `IGRAPHICS_BACKEND` | `NANOVG`, `SKIA` | `NANOVG` |
-| `IGRAPHICS_RENDERER` | `GL2`, `GL3`, `METAL`, `CPU` | `GL2` (Windows), `METAL` (macOS/iOS) |
+| `IGRAPHICS_RENDERER` | `GL2`, `GL3`, `METAL`, `CPU`, `VULKAN` | `GL2` (Windows NanoVG), `GL3` (Windows Skia and Linux), `METAL` (macOS/iOS) |
 
 ### Configure at Build Time
 
@@ -303,6 +303,7 @@ iPlug2::IGraphics::NanoVG::Metal # Metal (macOS/iOS)
 iPlug2::IGraphics::Skia::GL3     # OpenGL 3
 iPlug2::IGraphics::Skia::Metal   # Metal (macOS/iOS)
 iPlug2::IGraphics::Skia::CPU     # Software rendering
+iPlug2::IGraphics::Skia::Vulkan  # Graphite (Windows and Linux)
 ```
 
 ## Project Structure
@@ -696,11 +697,10 @@ emrun --no_emrun_detect index.html
 - VST3 editors need the host to provide a Linux `IRunLoop`; CLAP editors use the host's timer and
   POSIX fd extensions when available, and fall back to `on_main_thread` callbacks
 - Native Wayland is not supported; editors run through XWayland
-- NanoVG/GL3 remains the default. For Skia/GL3 or Skia/CPU, run
-  `Dependencies/IGraphics/build-skia-linux.sh` to build the pinned Skia
-  `chrome/m158` revision. This installs headers and matching static libraries
-  below `Dependencies/Build/linux` (or set `IPLUG_SKIA_LINUX_DIR` to an
-  alternative installation directory for both the script and CMake).
+- NanoVG/GL3 remains the default. For Skia/GL3, Skia/CPU or Skia/Vulkan,
+  [install Skia m158](BuildingSkiaGraphite.md#linux) under
+  `Dependencies/Build/linux` or set `IPLUG_SKIA_LINUX_DIR` to an alternative
+  installation directory for both the build script and CMake.
   Required archives: `libskia.a`, `libsvg.a`, `libskparagraph.a`,
   `libskshaper.a`, `libskunicode_core.a`, `libskunicode_icu.a`.
   Use Release Skia archives, as produced by the script, for all plugin build
@@ -708,8 +708,10 @@ emrun --no_emrun_detect index.html
   Skia's headers need C++20, so CMake compiles targets that link
   `iPlug2::IGraphics::Skia` as C++20 (with `char8_t` disabled, so `u8""`
   literals stay `const char*`).
-  Build with `-DIGRAPHICS_BACKEND=SKIA` and either
-  `-DIGRAPHICS_RENDERER=GL3` or `-DIGRAPHICS_RENDERER=CPU`.
+  Build with `-DIGRAPHICS_BACKEND=SKIA` and `-DIGRAPHICS_RENDERER=GL3`,
+  `CPU` or `VULKAN`. `VULKAN` renders with Skia Graphite and falls back to
+  Skia CPU when no Vulkan driver is available; see
+  [SkiaGraphiteLinux.md](SkiaGraphiteLinux.md).
   For example, on a Linux machine with Ninja, Python 3, Git and development
   headers for Fontconfig, Expat and FreeType installed:
 

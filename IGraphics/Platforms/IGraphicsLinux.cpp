@@ -1260,7 +1260,12 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
     return nullptr;
   }
 #else
+  #if defined IGRAPHICS_VULKAN
+  // Skia creates its Vulkan surface on this editor's X11 connection.
+  OnViewInitialized(mDisplay);
+  #else
   OnViewInitialized(nullptr);
+  #endif
   GetDelegate()->LayoutUI(this);
   SetAllControlsDirty();
   DrawResize();
@@ -1315,7 +1320,7 @@ void IGraphicsLinux::CloseWindow()
     mBlankCursor = 0;
   }
 
-#if defined IGRAPHICS_SKIA && defined IGRAPHICS_CPU
+#if defined IGRAPHICS_SKIA && (defined IGRAPHICS_CPU || defined IGRAPHICS_VULKAN)
   DestroyCPUImage();
   if (mCPUGC)
   {
@@ -1472,7 +1477,7 @@ void IGraphicsLinux::SetScreenScaleFromHost(float scale)
   SetScreenScale(scale);
 }
 
-#if defined IGRAPHICS_SKIA && defined IGRAPHICS_CPU
+#if defined IGRAPHICS_SKIA && (defined IGRAPHICS_CPU || defined IGRAPHICS_VULKAN)
 void IGraphicsLinux::DestroyCPUImage()
 {
   if (mCPUImage)
@@ -3231,6 +3236,12 @@ void IGraphicsLinux::OnDisplayTimer()
     glXSwapBuffers(mDisplay, mPlugWnd);
 #endif
   }
+#if defined IGRAPHICS_SKIA && defined IGRAPHICS_VULKAN
+  else
+  {
+    RetryPendingPresent();
+  }
+#endif
 }
 
 #ifndef NO_IGRAPHICS

@@ -33,13 +33,15 @@ public:
     if (!g.CheckLayer(mLayer))
     {
       g.StartLayer(this, mRECT);
-//#ifdef IGRAPHICS_NANOVG
-//      static IText text {14, COLOR_WHITE, "Roboto-Regular", EAlign::Center, EVAlign::Middle, 0};
-//#else
-      static IText text {34, COLOR_WHITE, "Roboto-Regular", EAlign::Center, EVAlign::Top, 0};
-//#endif
+      IText text {34, COLOR_WHITE, "Roboto-Regular", EAlign::Center, EVAlign::Top, 0};
       IRECT r = mRECT;
       g.MeasureText(text, g.GetDrawingAPIStr(), r);
+      if (r.W() > mRECT.W() - 10.f)
+      {
+        text.mSize *= (mRECT.W() - 10.f) / r.W();
+        r = mRECT;
+        g.MeasureText(text, g.GetDrawingAPIStr(), r);
+      }
       r.Pad(20, 0, 20, 0);
       
       g.FillRect(COLOR_BLACK, r);
