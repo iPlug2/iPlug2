@@ -69,6 +69,9 @@
 
 #elif defined OS_WIN
   #include "include/ports/SkTypeface_win.h"
+  #if defined IGRAPHICS_VULKAN
+    #include "IGraphicsSkiaVulkan.h"
+  #endif
 
   #pragma comment(lib, "skia.lib")
 
@@ -434,6 +437,8 @@ IGraphicsSkia::IGraphicsSkia(IGEditorDelegate& dlg, int w, int h, int fps, float
   
 #if defined IGRAPHICS_CPU
   DBGMSG("IGraphics Skia CPU @ %i FPS\n", fps);
+#elif defined IGRAPHICS_VULKAN
+  DBGMSG("IGraphics Skia Vulkan (Graphite) @ %i FPS\n", fps);
 #elif defined IGRAPHICS_SKIA_GRAPHITE
   DBGMSG("IGraphics Skia METAL (Graphite) @ %i FPS\n", fps);
 #elif defined IGRAPHICS_METAL
@@ -512,6 +517,10 @@ void IGraphicsSkia::OnViewInitialized(void* pContext)
 #endif
   mGrContext = GrDirectContexts::MakeGL(glInterface);
 #elif defined IGRAPHICS_SKIA_GRAPHITE
+#if defined IGRAPHICS_VULKAN
+  mVulkan = std::make_unique<SkiaVulkanWindow>();
+  mGraphiteContext = mVulkan->Initialize(static_cast<HWND>(GetWindow()));
+#else
   CAMetalLayer* pMTLLayer = (CAMetalLayer*) pContext;
   id<MTLDevice> device = pMTLLayer.device;
   id<MTLCommandQueue> commandQueue = [device newCommandQueue];
@@ -521,6 +530,10 @@ void IGraphicsSkia::OnViewInitialized(void* pContext)
   skgpu::graphite::ContextOptions contextOptions;
   mGraphiteContext = skgpu::graphite::ContextFactory::MakeMetal(backendContext, contextOptions);
   assert(mGraphiteContext && "Failed to create Skia Graphite Metal context");
+  mMTLDevice = (void*) device;
+  mMTLCommandQueue = (void*) commandQueue;
+  mMTLLayer = pContext;
+#endif
 
   if (mGraphiteContext)
   {
@@ -530,9 +543,14 @@ void IGraphicsSkia::OnViewInitialized(void* pContext)
     mGraphiteRecorder = mGraphiteContext->makeRecorder(recorderOptions);
   }
 
-  mMTLDevice = (void*) device;
-  mMTLCommandQueue = (void*) commandQueue;
-  mMTLLayer = pContext;
+#if defined IGRAPHICS_VULKAN
+  if (!mGraphiteRecorder)
+  {
+    DBGMSG("Vulkan unavailable, using Skia CPU\n");
+    mGraphiteContext.reset();
+    mVulkan.reset();
+  }
+#endif
 #elif defined IGRAPHICS_METAL
   CAMetalLayer* pMTLLayer = (CAMetalLayer*) pContext;
   id<MTLDevice> device = pMTLLayer.device;
@@ -570,11 +588,15 @@ void IGraphicsSkia::OnViewDestroyed()
     mGraphiteImageProvider->Clear();
   mGraphiteImageProvider = nullptr;
   mGraphiteContext = nullptr;
+#if defined IGRAPHICS_VULKAN
+  mVulkan.reset();
+#else
   mMTLDrawable = nullptr;
   [(id<MTLCommandQueue>) mMTLCommandQueue release];
   mMTLCommandQueue = nullptr;
   mMTLLayer = nullptr;
   mMTLDevice = nullptr;
+#endif
 #elif defined IGRAPHICS_METAL
   [(id<MTLCommandQueue>) mMTLCommandQueue release];
   mMTLCommandQueue = nullptr;
@@ -595,6 +617,12 @@ void IGraphicsSkia::DrawResize()
     SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
     mSurface = SkSurfaces::RenderTarget(mGraphiteRecorder.get(), info);
   }
+#if defined IGRAPHICS_VULKAN
+  if (mVulkan)
+    mVulkan->Resize(w, h);
+  else
+    mSurface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(w, h));
+#endif
 #elif defined IGRAPHICS_GL || defined IGRAPHICS_METAL
   if (mGrContext.get())
   {
@@ -602,27 +630,8 @@ void IGraphicsSkia::DrawResize()
     mSurface = SkSurfaces::RenderTarget(mGrContext.get(), skgpu::Budgeted::kYes, info);
   }
 #else
-  #ifdef OS_WIN
-    mSurface.reset();
-   
-    const size_t bmpSize = sizeof(BITMAPINFOHEADER) + (w * h * sizeof(uint32_t));
-    mSurfaceMemory.Resize(bmpSize);
-    BITMAPINFO* bmpInfo = reinterpret_cast<BITMAPINFO*>(mSurfaceMemory.Get());
-    ZeroMemory(bmpInfo, sizeof(BITMAPINFO));
-    bmpInfo->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmpInfo->bmiHeader.biWidth = w;
-    bmpInfo->bmiHeader.biHeight = -h; // negative means top-down bitmap. Skia draws top-down.
-    bmpInfo->bmiHeader.biPlanes = 1;
-    bmpInfo->bmiHeader.biBitCount = 32;
-    bmpInfo->bmiHeader.biCompression = BI_RGB;
-    void* pixels = bmpInfo->bmiColors;
-
-    SkImageInfo info = SkImageInfo::Make(w, h, kN32_SkColorType, kPremul_SkAlphaType, nullptr);
-    mSurface = SkSurfaces::WrapPixels(info, pixels, sizeof(uint32_t) * w);
-  #else
-    SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
-    mSurface = SkSurfaces::Raster(info);
-  #endif
+  SkImageInfo info = SkImageInfo::MakeN32Premul(w, h);
+  mSurface = SkSurfaces::Raster(info);
 #endif
   if (mSurface)
   {
@@ -664,6 +673,7 @@ void IGraphicsSkia::BeginFrame()
   if (mGraphiteRecorder)
   {
     mGraphiteContext->checkAsyncWorkCompletion();
+#if defined IGRAPHICS_METAL
 
     id<CAMetalDrawable> drawable = [(CAMetalLayer*) mMTLLayer nextDrawable];
     mMTLDrawable = (void*) drawable;
@@ -676,6 +686,7 @@ void IGraphicsSkia::BeginFrame()
       mScreenSurface = SkSurfaces::WrapBackendTexture(mGraphiteRecorder.get(), backendTex, nullptr, nullptr);
       assert(mScreenSurface);
     }
+#endif
   }
 #elif defined IGRAPHICS_METAL
   if (mGrContext.get())
@@ -698,6 +709,28 @@ void IGraphicsSkia::BeginFrame()
   IGraphics::BeginFrame();
 }
 
+#if defined OS_WIN && (defined IGRAPHICS_CPU || defined IGRAPHICS_VULKAN)
+void IGraphicsSkia::PresentRasterFrame()
+{
+  SkPixmap pixels;
+  if (!mSurface || !mSurface->peekPixels(&pixels))
+    return;
+
+  BITMAPINFO info {};
+  info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  info.bmiHeader.biWidth = pixels.width();
+  info.bmiHeader.biHeight = -pixels.height(); // top-down DIB
+  info.bmiHeader.biPlanes = 1;
+  info.bmiHeader.biBitCount = 32;
+  HWND hwnd = static_cast<HWND>(GetWindow());
+  PAINTSTRUCT ps;
+  HDC dc = BeginPaint(hwnd, &ps);
+  StretchDIBits(dc, 0, 0, pixels.width(), pixels.height(), 0, 0, pixels.width(), pixels.height(),
+                pixels.addr(), &info, DIB_RGB_COLORS, SRCCOPY);
+  EndPaint(hwnd, &ps);
+}
+#endif
+
 void IGraphicsSkia::EndFrame()
 {
 #ifdef IGRAPHICS_CPU
@@ -712,15 +745,7 @@ void IGraphicsSkia::EndFrame()
     SkCGDrawBitmap(pCGContext, bmp, 0, 0);
     CGContextRestoreGState(pCGContext);
   #elif defined OS_WIN
-    auto w = WindowWidth() * GetScreenScale();
-    auto h = WindowHeight() * GetScreenScale();
-    BITMAPINFO* bmpInfo = reinterpret_cast<BITMAPINFO*>(mSurfaceMemory.Get());
-    HWND hWnd = (HWND) GetWindow();
-    PAINTSTRUCT ps;
-    HDC hdc = BeginPaint(hWnd, &ps);
-    StretchDIBits(hdc, 0, 0, w, h, 0, 0, w, h, bmpInfo->bmiColors, bmpInfo, DIB_RGB_COLORS, SRCCOPY);
-    ReleaseDC(hWnd, hdc);
-    EndPaint(hWnd, &ps);
+    PresentRasterFrame();
   #elif defined OS_LINUX
     SkPixmap pixels;
     if (mSurface && mSurface->peekPixels(&pixels))
@@ -728,6 +753,15 @@ void IGraphicsSkia::EndFrame()
   #else
     #error NOT IMPLEMENTED
   #endif
+#elif defined IGRAPHICS_VULKAN
+  if (mVulkan)
+  {
+    if (!mVulkan->Present(*mGraphiteContext, *mGraphiteRecorder, *mSurface))
+      SubmitGraphiteRecording(false);
+    mGraphiteImageProvider->EndFrame();
+  }
+  else
+    PresentRasterFrame();
 #elif defined IGRAPHICS_SKIA_GRAPHITE
   if (!mGraphiteRecorder)
     return;
@@ -1432,6 +1466,8 @@ const char* IGraphicsSkia::GetDrawingAPIStr()
 {
 #ifdef IGRAPHICS_CPU
   return "SKIA | CPU";
+#elif defined IGRAPHICS_VULKAN
+  return mVulkan ? "SKIA | Vulkan (Graphite)" : "SKIA | CPU";
 #elif defined IGRAPHICS_GL2
   return "SKIA | GL2";
 #elif defined IGRAPHICS_GL3

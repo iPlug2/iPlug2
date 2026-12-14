@@ -640,7 +640,9 @@ LRESULT CALLBACK IGraphicsWin::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARA
         {
           ScopedGLContext scopedGLCtx {pGraphics};
           pGraphics->Draw(rects);
+#ifdef IGRAPHICS_GL
           SwapBuffers((HDC) pGraphics->GetPlatformContext());
+#endif
         }
 
 #if defined IGRAPHICS_GL || IGRAPHICS_D2D

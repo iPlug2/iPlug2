@@ -21,10 +21,19 @@
 
 // Skia GPU backend selection.
 // Graphite is Skia's next-generation GPU backend. It supports Metal (and Vulkan/Dawn), but not
-// OpenGL, so it is used for IGRAPHICS_METAL only; IGRAPHICS_GL builds always use Ganesh.
+// OpenGL. Windows Vulkan always uses Graphite and OpenGL always uses Ganesh.
 // - On macOS, Graphite is the default for IGRAPHICS_METAL. Define IGRAPHICS_SKIA_GANESH to use Ganesh.
 // - On iOS, define IGRAPHICS_SKIA_GRAPHITE to opt in (requires a Skia build with skia_enable_graphite = true).
-#if defined IGRAPHICS_METAL && defined SK_METAL && !defined IGRAPHICS_SKIA_GANESH
+#if defined IGRAPHICS_VULKAN
+  #if !defined OS_WIN || defined IGRAPHICS_GL || defined IGRAPHICS_CPU || defined IGRAPHICS_SKIA_GANESH
+    #error IGRAPHICS_VULKAN requires Windows Skia Graphite as the sole renderer
+  #endif
+  #define SK_VULKAN
+  #define SK_USE_INTERNAL_VULKAN_HEADERS
+  #ifndef IGRAPHICS_SKIA_GRAPHITE
+    #define IGRAPHICS_SKIA_GRAPHITE
+  #endif
+#elif defined IGRAPHICS_METAL && defined SK_METAL && !defined IGRAPHICS_SKIA_GANESH
   #if defined OS_MAC && !defined IGRAPHICS_SKIA_GRAPHITE
     #define IGRAPHICS_SKIA_GRAPHITE
   #endif
@@ -72,6 +81,10 @@ SkTileMode SkiaTileMode(const IPattern& pattern);
 
 /** Converts IPattern to SkPaint */
 SkPaint SkiaPaint(const IPattern& pattern, const IBlend* pBlend);
+
+#if defined IGRAPHICS_VULKAN
+class SkiaVulkanWindow;
+#endif
 
 /** IGraphics draw class using Skia
 *   @ingroup DrawClasses */
@@ -182,6 +195,10 @@ private:
     
   void RenderPath(SkPaint& paint);
     
+#if defined IGRAPHICS_VULKAN
+  // The Vulkan device must outlive the context and its surfaces.
+  std::unique_ptr<SkiaVulkanWindow> mVulkan;
+#endif
   sk_sp<SkSurface> mSurface;
   SkCanvas* mCanvas = nullptr;
   SkPathBuilder mMainPath;
@@ -189,8 +206,8 @@ private:
   SkMatrix mClipMatrix;
   SkMatrix mFinalMatrix;
 
-#if defined OS_WIN && defined IGRAPHICS_CPU
-  WDL_TypedBuf<uint8_t> mSurfaceMemory;
+#if defined OS_WIN && (defined IGRAPHICS_CPU || defined IGRAPHICS_VULKAN)
+  void PresentRasterFrame();
 #endif
   
 #if defined IGRAPHICS_SKIA_GRAPHITE

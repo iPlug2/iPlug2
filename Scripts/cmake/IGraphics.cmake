@@ -391,6 +391,9 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
     set(IPLUG_SKIA_LINUX_DIR "${DEPS_DIR}/Build/linux" CACHE PATH
       "Linux Skia installation (src/skia headers and lib archives)")
     set(SKIA_PATH "${IPLUG_SKIA_LINUX_DIR}/src/skia")
+  elseif(WIN32)
+    set(IPLUG_SKIA_WIN_DIR "${DEPS_DIR}/Build" CACHE PATH "Windows Skia tree containing src/skia and win")
+    set(SKIA_PATH "${IPLUG_SKIA_WIN_DIR}/src/skia")
   else()
     set(SKIA_PATH ${DEPS_DIR}/Build/src/skia)
   endif()
@@ -409,11 +412,20 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
   )
 
   if(WIN32)
-    set(SKIA_LIB_PATH ${SKIA_PATH}/out/Release-x64)
-    target_link_libraries(iPlug2::IGraphics::Skia INTERFACE
-      ${SKIA_LIB_PATH}/skia.lib
-      ${SKIA_LIB_PATH}/svg.lib
-    )
+    set(SKIA_ARCH "${CMAKE_VS_PLATFORM_NAME}")
+    if(NOT SKIA_ARCH)
+      set(SKIA_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
+    endif()
+    if(SKIA_ARCH MATCHES "^(AMD64|amd64|x86_64)$")
+      set(SKIA_ARCH x64)
+    endif()
+    set(SKIA_LIB_PATH "${IPLUG_SKIA_WIN_DIR}/win/${SKIA_ARCH}/$<IF:$<CONFIG:Debug>,Debug,Release>")
+    target_link_directories(iPlug2::IGraphics::Skia INTERFACE "${SKIA_LIB_PATH}")
+    target_link_libraries(iPlug2::IGraphics::Skia INTERFACE skia.lib svg.lib)
+
+    add_library(iPlug2::IGraphics::Skia::Vulkan INTERFACE IMPORTED)
+    target_compile_definitions(iPlug2::IGraphics::Skia::Vulkan INTERFACE IGRAPHICS_VULKAN)
+    target_link_libraries(iPlug2::IGraphics::Skia::Vulkan INTERFACE iPlug2::IGraphics::Skia)
   elseif(APPLE)
     set(SKIA_LIB_PATH ${DEPS_DIR}/Build/mac/lib)
     target_link_libraries(iPlug2::IGraphics::Skia INTERFACE
@@ -481,6 +493,11 @@ if(NOT TARGET iPlug2::IGraphics::Skia::GL3)
     target_link_libraries(iPlug2::IGraphics::Skia::GL3 INTERFACE
       "-framework OpenGL"
     )
+  elseif(WIN32)
+    target_include_directories(iPlug2::IGraphics::Skia::GL3 INTERFACE
+      ${IGRAPHICS_DEPS_DIR}/glad_GL3/include
+      ${IGRAPHICS_DEPS_DIR}/glad_GL3/src)
+    target_link_libraries(iPlug2::IGraphics::Skia::GL3 INTERFACE opengl32)
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(iPlug2::IGraphics::Skia::GL3 INTERFACE
       ${IGRAPHICS_DEPS_DIR}/glad_GL3/include)
@@ -590,9 +607,11 @@ endif()
 
 # Renderer selection with platform-aware defaults
 # NANOVG supports: GL2, GL3, METAL (Metal is macOS/iOS only)
-# SKIA supports: GL3, METAL, CPU
+# SKIA supports: GL3, METAL, CPU, VULKAN (Windows)
 if(NOT DEFINED IGRAPHICS_RENDERER)
-  if(WIN32)
+  if(WIN32 AND IGRAPHICS_BACKEND STREQUAL "SKIA")
+    set(DEFAULT_RENDERER "GL3")
+  elseif(WIN32)
     set(DEFAULT_RENDERER "GL2")
   elseif(APPLE OR IOS)
     set(DEFAULT_RENDERER "METAL")
@@ -604,12 +623,20 @@ if(NOT DEFINED IGRAPHICS_RENDERER)
     set(DEFAULT_RENDERER "GL2")
   endif()
   set(IGRAPHICS_RENDERER "${DEFAULT_RENDERER}" CACHE STRING "IGraphics renderer")
-  set_property(CACHE IGRAPHICS_RENDERER PROPERTY STRINGS "GL2" "GL3" "METAL" "CPU")
+  set_property(CACHE IGRAPHICS_RENDERER PROPERTY STRINGS "GL2" "GL3" "METAL" "CPU" "VULKAN")
 endif()
 
 # Construct IGRAPHICS_LIB target based on selections
 if(NOT DEFINED IGRAPHICS_LIB)
-  if(IGRAPHICS_BACKEND STREQUAL "SKIA")
+  if(IGRAPHICS_RENDERER STREQUAL "VULKAN")
+    if(NOT WIN32 OR NOT IGRAPHICS_BACKEND STREQUAL "SKIA")
+      message(FATAL_ERROR "VULKAN requires the SKIA backend on Windows")
+    endif()
+    if(NOT EXISTS "${SKIA_PATH}/src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h")
+      message(FATAL_ERROR "VULKAN requires Skia m158 built with Vulkan and its VMA headers. See Documentation/SkiaGraphiteWindows.md.")
+    endif()
+    set(IGRAPHICS_LIB iPlug2::IGraphics::Skia::Vulkan)
+  elseif(IGRAPHICS_BACKEND STREQUAL "SKIA")
     if(IGRAPHICS_RENDERER STREQUAL "CPU")
       set(IGRAPHICS_LIB iPlug2::IGraphics::Skia::CPU)
     elseif(IGRAPHICS_RENDERER STREQUAL "GL3")
