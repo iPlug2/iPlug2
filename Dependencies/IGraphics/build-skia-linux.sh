@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build the Skia revision used by iPlug2 for the Linux GL3 backend.
+# Build the Skia revision used by iPlug2 for the Linux GL3 (Ganesh) and
+# Vulkan (Graphite) backends.
 # Dependencies are installed only below Dependencies/Build/linux.
 root="$(cd "$(dirname "$0")/.." && pwd)"
 install_dir="${IPLUG_SKIA_LINUX_DIR:-$root/Build/linux}"
@@ -35,11 +36,11 @@ fi
   is_official_build=true
   is_debug=false
   skia_enable_ganesh=true
-  skia_enable_graphite=false
+  skia_enable_graphite=true
   skia_enable_skparagraph=true
   skia_enable_svg=true
   skia_use_gl=true
-  skia_use_vulkan=false
+  skia_use_vulkan=true
   skia_use_system_icu=false
   skia_use_system_harfbuzz=false
   skia_use_system_libpng=false
