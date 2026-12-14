@@ -4,7 +4,17 @@ Select `IGRAPHICS_SKIA` and `IGRAPHICS_VULKAN` together. When the editor opens, 
 
 The plug-in does not link against the Vulkan loader, so it still loads on machines without Vulkan. At runtime you need a Vulkan 1.1+ driver with X11 WSI, such as Mesa (ANV, RADV, NVK, lavapipe) or the NVIDIA proprietary driver. Native Wayland is not supported. Editors run through XWayland.
 
-## Build Skia m158
+## Get Skia m158
+
+Download the prebuilt archive, which is built on Ubuntu 22.04 with Ganesh, Graphite and Vulkan enabled, and install it into `Dependencies/Build/linux`:
+
+```bash
+cd Dependencies && ./download-prebuilt-libs.sh
+```
+
+The archive contains only the static libraries and headers. The `Linux Skia Deps` GitHub workflow (`.github/workflows/linux-skia-deps.yml`) builds it with the steps below, then tests it and, when run manually with `upload` checked, attaches it to the `deps-skia-m158` release. To package your own build, run `Dependencies/IGraphics/package-skia-linux.sh`.
+
+### Build from source
 
 `Dependencies/IGraphics/build-skia-linux.sh` builds the pinned `chrome/m158` revision with Ganesh, Graphite and Vulkan enabled. Skia bundles the Vulkan headers and the Vulkan Memory Allocator, so no Vulkan SDK is required. Run it from the iPlug2 root with Ninja, Python 3, Git and development headers for Fontconfig, Expat and FreeType installed:
 
@@ -12,7 +22,7 @@ The plug-in does not link against the Vulkan loader, so it still loads on machin
 Dependencies/IGraphics/build-skia-linux.sh
 ```
 
-The script installs into `Dependencies/Build/linux`. Set `IPLUG_SKIA_LINUX_DIR` to install somewhere else and pass the same path to CMake. The script keeps the source tree under `src/skia`, because Graphite requires a client-provided allocator and iPlug2 uses the m158 factory declared in `src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h`. Skia archives built without Graphite and Vulkan (for example by an earlier version of the script) do not work with `IGRAPHICS_VULKAN`. Rebuild them.
+The script installs into `Dependencies/Build/linux`. Set `IPLUG_SKIA_LINUX_DIR` to install somewhere else and pass the same path to CMake. Set `CC` and `CXX` to choose the compiler and `SKIA_JOBS` for the number of parallel jobs (default 3). The script keeps the source tree under `src/skia`, because Graphite requires a client-provided allocator and iPlug2 uses the m158 factory declared in `src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h`. Skia archives built without Graphite and Vulkan (for example by an earlier version of the script) do not work with `IGRAPHICS_VULKAN`. Rebuild them, or download the prebuilt archive.
 
 ## Build IPlugEffect
 

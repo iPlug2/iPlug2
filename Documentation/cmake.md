@@ -697,8 +697,9 @@ emrun --no_emrun_detect index.html
   POSIX fd extensions when available, and fall back to `on_main_thread` callbacks
 - Native Wayland is not supported; editors run through XWayland
 - NanoVG/GL3 remains the default. For Skia/GL3, Skia/CPU or Skia/Vulkan, run
-  `Dependencies/IGraphics/build-skia-linux.sh` to build the pinned Skia
-  `chrome/m158` revision. This installs headers and matching static libraries
+  `./download-prebuilt-libs.sh` in `Dependencies` to install the prebuilt
+  archive (built on Ubuntu 22.04), or `Dependencies/IGraphics/build-skia-linux.sh`
+  to build the pinned Skia `chrome/m158` revision. Both install headers and matching static libraries
   below `Dependencies/Build/linux` (or set `IPLUG_SKIA_LINUX_DIR` to an
   alternative installation directory for both the script and CMake).
   Required archives: `libskia.a`, `libsvg.a`, `libskparagraph.a`,
