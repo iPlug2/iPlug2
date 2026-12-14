@@ -376,7 +376,9 @@ endif()
 if(NOT TARGET iPlug2::IGraphics::Skia)
   add_library(iPlug2::IGraphics::Skia INTERFACE IMPORTED)
   target_link_libraries(iPlug2::IGraphics::Skia INTERFACE iPlug2::IGraphics)
-  target_compile_definitions(iPlug2::IGraphics::Skia INTERFACE IGRAPHICS_SKIA)
+  # The prebuilt Skia libraries are Release builds: keep the headers' ABI (SkRefCnt etc.) in
+  # Release mode even when the consuming plug-in is built in Debug mode.
+  target_compile_definitions(iPlug2::IGraphics::Skia INTERFACE IGRAPHICS_SKIA SK_RELEASE)
   # Skia's public headers (chrome/m158) use C++20 features such as std::span and <bit>.
   # Keep u8"" literals as const char* (C++17 behaviour), so existing plugin code still builds.
   target_compile_features(iPlug2::IGraphics::Skia INTERFACE cxx_std_20)
@@ -428,9 +430,7 @@ if(NOT TARGET iPlug2::IGraphics::Skia)
     endif()
     # Use archives built from the same Skia revision as the headers. System
     # packages commonly ship an incompatible Skia API or omit the modules.
-    # build-skia-linux.sh builds Release archives. Keep the headers' ABI in
-    # Release mode even when the consuming plugin is built in Debug mode.
-    target_compile_definitions(iPlug2::IGraphics::Skia INTERFACE SK_RELEASE)
+    # build-skia-linux.sh builds Release archives (SK_RELEASE is set above).
     set(SKIA_LIB_PATH "${IPLUG_SKIA_LINUX_DIR}/lib")
     set(SKIA_LINUX_LIBS svg skparagraph skshaper skunicode_icu skunicode_core skia)
     if(NOT EXISTS "${SKIA_PATH}/include/core/SkSurface.h")

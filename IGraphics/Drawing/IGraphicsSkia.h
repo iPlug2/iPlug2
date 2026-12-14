@@ -3,6 +3,13 @@
 #include "IPlugPlatform.h"
 #include "IGraphics.h"
 
+// The prebuilt Skia libraries are Release builds. Skia's headers change inline code and object
+// layout depending on SK_DEBUG/SK_RELEASE (e.g. SkRefCnt), so they must match the library, not the
+// plug-in's configuration. Define SK_DEBUG project-wide if you link a Debug build of Skia.
+#if !defined SK_DEBUG && !defined SK_RELEASE
+  #define SK_RELEASE
+#endif
+
 // N.B. - this must be defined according to the skia build, not the iPlug build
 #if (defined OS_MAC || defined OS_IOS) && !defined IGRAPHICS_SKIA_NO_METAL
 #define SK_METAL
@@ -12,6 +19,23 @@
 #define SK_GL
 #endif
 
+// Skia GPU backend selection.
+// Graphite is Skia's next-generation GPU backend. It supports Metal (and Vulkan/Dawn), but not
+// OpenGL, so it is used for IGRAPHICS_METAL only; IGRAPHICS_GL builds always use Ganesh.
+// - On macOS, Graphite is the default for IGRAPHICS_METAL. Define IGRAPHICS_SKIA_GANESH to use Ganesh.
+// - On iOS, define IGRAPHICS_SKIA_GRAPHITE to opt in (requires a Skia build with skia_enable_graphite = true).
+#if defined IGRAPHICS_METAL && defined SK_METAL && !defined IGRAPHICS_SKIA_GANESH
+  #if defined OS_MAC && !defined IGRAPHICS_SKIA_GRAPHITE
+    #define IGRAPHICS_SKIA_GRAPHITE
+  #endif
+#else
+  #undef IGRAPHICS_SKIA_GRAPHITE
+#endif
+
+#if defined IGRAPHICS_SKIA_GRAPHITE
+#define SK_GRAPHITE
+#endif
+
 #pragma warning( push )
 #pragma warning( disable : 4244 )
 #include "include/core/SkSurface.h"
@@ -19,7 +43,12 @@
 #include "include/core/SkPathBuilder.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkImage.h"
+#if defined IGRAPHICS_SKIA_GRAPHITE
+#include "include/gpu/graphite/Context.h"
+#include "include/gpu/graphite/Recorder.h"
+#else
 #include "include/gpu/ganesh/GrDirectContext.h"
+#endif
 #pragma warning( pop )
 
 namespace skia::textlayout {
@@ -164,7 +193,19 @@ private:
   WDL_TypedBuf<uint8_t> mSurfaceMemory;
 #endif
   
-#ifndef IGRAPHICS_CPU
+#if defined IGRAPHICS_SKIA_GRAPHITE
+  class GraphiteImageProvider;
+
+  /** Snap the work recorded so far and submit it to the GPU */
+  void SubmitGraphiteRecording(bool syncToCpu);
+  /** Read back pixels from a Graphite surface (blocks until the GPU work is done) */
+  bool ReadGraphiteSurfacePixels(SkSurface* pSurface, const SkImageInfo& info, void* pData, size_t rowBytes, int x, int y);
+
+  std::unique_ptr<skgpu::graphite::Context> mGraphiteContext;
+  std::unique_ptr<skgpu::graphite::Recorder> mGraphiteRecorder;
+  sk_sp<GraphiteImageProvider> mGraphiteImageProvider;
+  sk_sp<SkSurface> mScreenSurface;
+#elif !defined IGRAPHICS_CPU
   sk_sp<GrDirectContext> mGrContext;
   sk_sp<SkSurface> mScreenSurface;
 #endif
@@ -174,10 +215,10 @@ private:
 #endif
   
 #ifdef IGRAPHICS_METAL
-  void* mMTLDevice;
-  void* mMTLCommandQueue;
-  void* mMTLDrawable;
-  void* mMTLLayer;
+  void* mMTLDevice = nullptr;
+  void* mMTLCommandQueue = nullptr;
+  void* mMTLDrawable = nullptr;
+  void* mMTLLayer = nullptr;
 #endif
 
   static StaticStorage<Font> sFontCache;
