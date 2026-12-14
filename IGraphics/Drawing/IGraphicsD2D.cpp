@@ -6,6 +6,7 @@
 #include <dwrite_3.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#include <iterator>
 #include <mutex>
 
 #pragma comment(lib, "d2d1.lib")
@@ -125,12 +126,25 @@ struct IGraphicsD2D::State
 {
   std::shared_ptr<d2d::Device> mDevice;
   ComPtr<ID2D1DeviceContext> mDC;
+  ComPtr<ID2D1SolidColorBrush> mSolid;
   ComPtr<IDXGISwapChain> mSwap;
   ComPtr<ID2D1Bitmap1> mWindow;
   ComPtr<IDWriteFactory5> mWrite;
   ComPtr<IDWriteInMemoryFontFileLoader> mLoader;
   WDL_PtrList_DeleteOnDestroy<d2d::Font> mFonts;
   WDL_TypedBuf<d2d::Segment> mPath;
+
+  // Single-line layouts use a fixed width and leading alignment. Placement,
+  // rotation and color are applied by the caller and do not affect shaping.
+  struct Label
+  {
+    const d2d::Font* mFont = nullptr;
+    float mSize = 0.f;
+    WDL_String mText;
+    ComPtr<IDWriteTextLayout> mLayout;
+  };
+  mutable Label mLabels[64];
+  mutable unsigned mNextLabel = 0;
   d2d::Matrix mMatrix = d2d::Matrix::Identity();
   d2d::Matrix mBase = d2d::Matrix::Identity();
   bool mClipped = false;
@@ -155,6 +169,7 @@ struct IGraphicsD2D::State
 
   void InitDevice()
   {
+    mSolid.Reset();
     mDevice = d2d::Device::Acquire();
     if (mDevice && SUCCEEDED(mDevice->mDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &mDC)))
       mDC->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -490,9 +505,12 @@ ComPtr<ID2D1Brush> IGraphicsD2D::State::Brush(const IPattern& pattern, const IBl
     return {};
   if (pattern.mType == EPatternType::Solid || pattern.mType == EPatternType::Sweep || pattern.NStops() == 1)
   {
-    ComPtr<ID2D1SolidColorBrush> solid;
-    mDC->CreateSolidColorBrush(d2d::Color(pattern.GetStop(0).mColor), &solid);
-    brush = solid;
+    const auto color = d2d::Color(pattern.GetStop(0).mColor);
+    if (!mSolid)
+      mDC->CreateSolidColorBrush(color, &mSolid);
+    else
+      mSolid->SetColor(color);
+    brush = mSolid;
   }
   else
   {
@@ -559,7 +577,9 @@ void IGraphicsD2D::PathStroke(const IPattern& pattern, float thickness, const IS
     auto props = D2D1::StrokeStyleProperties(cap, cap, cap, join, options.mMiterLimit,
       count ? D2D1_DASH_STYLE_CUSTOM : D2D1_DASH_STYLE_SOLID, dash.GetOffset() / thickness);
     ComPtr<ID2D1StrokeStyle> style;
-    s.mDevice->mFactory->CreateStrokeStyle(props, count ? lengths : nullptr, count, &style);
+    // A null style selects Direct2D's flat caps, miter joins and miter limit of 10.
+    if (count || cap != D2D1_CAP_STYLE_FLAT || join != D2D1_LINE_JOIN_MITER || options.mMiterLimit != 10.f)
+      s.mDevice->mFactory->CreateStrokeStyle(props, count ? lengths : nullptr, count, &style);
     s.Draw(pBlend, [&] { s.mDC->DrawGeometry(path.Get(), brush.Get(), thickness, style.Get()); });
   }
   if (!options.mPreserve)
@@ -619,17 +639,44 @@ ComPtr<IDWriteTextLayout> IGraphicsD2D::State::Layout(const IText& text, const c
   auto* pFont = FindFont(text.mFont);
   ComPtr<IDWriteTextFormat> format;
   ComPtr<IDWriteTextLayout> layout;
-  UTF8AsUTF16 wide(str);
-  if (!pFont || FAILED(mWrite->CreateTextFormat(pFont->mFamily.Get(), pFont->mCollection.Get(), pFont->mWeight,
-      pFont->mStyle, pFont->mStretch, text.mSize * pFont->mRatio, L"", &format)))
+  if (!pFont)
     return {};
-  format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
-  if (wrap)
-    format->SetTextAlignment(text.mAlign == EAlign::Center ? DWRITE_TEXT_ALIGNMENT_CENTER :
-      text.mAlign == EAlign::Far ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
-  if (FAILED(mWrite->CreateTextLayout(wide.Get(), UINT32(wcslen(wide.Get())), format.Get(),
-                                     wrap ? r.W() : 1.e6f, 1.e6f, &layout)))
-    return {};
+
+  const bool cache = !wrap && strlen(str) <= 128;
+  if (cache)
+  {
+    for (const auto& label : mLabels)
+    {
+      if (label.mFont == pFont && label.mSize == text.mSize && !strcmp(label.mText.Get(), str))
+      {
+        layout = label.mLayout;
+        break;
+      }
+    }
+  }
+
+  if (!layout)
+  {
+    UTF8AsUTF16 wide(str);
+    if (FAILED(mWrite->CreateTextFormat(pFont->mFamily.Get(), pFont->mCollection.Get(), pFont->mWeight,
+        pFont->mStyle, pFont->mStretch, text.mSize * pFont->mRatio, L"", &format)))
+      return {};
+    format->SetWordWrapping(wrap ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP);
+    if (wrap)
+      format->SetTextAlignment(text.mAlign == EAlign::Center ? DWRITE_TEXT_ALIGNMENT_CENTER :
+        text.mAlign == EAlign::Far ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (FAILED(mWrite->CreateTextLayout(wide.Get(), UINT32(wcslen(wide.Get())), format.Get(),
+                                        wrap ? r.W() : 1.e6f, 1.e6f, &layout)))
+      return {};
+    if (cache)
+    {
+      auto& label = mLabels[mNextLabel++ % std::size(mLabels)];
+      label.mFont = pFont;
+      label.mSize = text.mSize;
+      label.mText.Set(str);
+      label.mLayout = layout;
+    }
+  }
   DWRITE_TEXT_METRICS metrics {};
   layout->GetMetrics(&metrics);
   const float w = wrap ? r.W() : metrics.widthIncludingTrailingWhitespace;
