@@ -45,22 +45,22 @@ else
 fi
 
 
-curl https://github.com/iPlug2/iPlug2/releases/download/deps-skia-m158/$ZIP_FILE.zip -L -J -O
-if [ ! -d Build ]; then 
-  mkdir Build
-fi
+# Download and unpack first, so a failed download leaves the existing libs in place
+rm -rf "$ZIP_FILE" "$ZIP_FILE.zip"
+curl -fL -o "$ZIP_FILE.zip" https://github.com/iPlug2/iPlug2/releases/download/deps-skia-m158/$ZIP_FILE.zip
+unzip -oq "$ZIP_FILE.zip"
 
-if [ -d Build/$FOLDER ]; then 
+mkdir -p Build
+
+if [ -d Build/$FOLDER ]; then
   rm -r Build/$FOLDER
 fi
 
 # The Linux zip keeps its Skia headers in Build/linux/src, so Build/src stays
-if [ "$FOLDER" != "linux" ] && [ -d Build/src ]; then 
+if [ "$FOLDER" != "linux" ] && [ -d Build/src ]; then
   rm -r Build/src
 fi
 
-unzip -o $ZIP_FILE.zip
-mv $ZIP_FILE/* Build
+mv "$ZIP_FILE"/* Build
 
-rm -r $ZIP_FILE
-rm *.zip
+rm -r "$ZIP_FILE" "$ZIP_FILE.zip"

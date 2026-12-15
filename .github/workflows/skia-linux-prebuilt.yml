@@ -32,7 +32,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Never cancel a manual run, which may be uploading to the release
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -70,8 +71,10 @@ jobs:
           linux=Dependencies/Build/linux
           cp $linux/src/skia/LICENSE $linux/LICENSE-skia
           rm -rf $linux/out
-          (cd $linux && bash ../../IGraphics/package-deps-src.sh || true)
-          test -f $linux/src/skia/include/core/SkSurface.h
+          (cd $linux && bash ../../IGraphics/package-deps-src.sh)
+          for f in include/core/SkSurface.h modules/svg/include/SkSVGDOM.h modules/skparagraph/include/Paragraph.h modules/skcms/skcms.h; do
+            test -f $linux/src/skia/$f || { echo "Missing $f" >&2; exit 1; }
+          done
           mkdir -p dist/$ZIP_NAME
           mv $linux dist/$ZIP_NAME/linux
           (cd dist && zip -qr $ZIP_NAME.zip $ZIP_NAME)
@@ -141,7 +144,7 @@ jobs:
   publish:
     name: Upload to release
     needs: [build, test]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write
