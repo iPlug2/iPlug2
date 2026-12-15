@@ -72,6 +72,9 @@ jobs:
           cp $linux/src/skia/LICENSE $linux/LICENSE-skia
           rm -rf $linux/out
           (cd $linux && bash ../../IGraphics/package-deps-src.sh)
+          for l in skia svg skparagraph skshaper skunicode_core skunicode_icu; do
+            test -f "$linux/lib/lib$l.a" || { echo "Missing lib$l.a" >&2; exit 1; }
+          done
           for f in include/core/SkSurface.h modules/svg/include/SkSVGDOM.h modules/skparagraph/include/Paragraph.h modules/skcms/skcms.h; do
             test -f $linux/src/skia/$f || { echo "Missing $f" >&2; exit 1; }
           done
@@ -87,20 +90,21 @@ jobs:
           if-no-files-found: error
 
   test:
-    name: Link IPlugEffect (${{ matrix.arch }}, ${{ matrix.compiler }}, ${{ matrix.renderer }})
+    name: Link IPlugEffect (${{ matrix.runner }}, ${{ matrix.renderer }})
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        arch: [X64, ARM64]
+        # Link with each distro's default GCC; 24.04 checks a newer toolchain
+        runner: [ubuntu-22.04, ubuntu-22.04-arm, ubuntu-24.04]
         renderer: [GL3, CPU]
         include:
-          - arch: X64
-            runner: ubuntu-22.04
-          - arch: ARM64
-            runner: ubuntu-22.04-arm
-          # Plugins are often built with the distro's default GCC, so link with that
-          - compiler: gcc
+          - runner: ubuntu-22.04
+            arch: X64
+          - runner: ubuntu-22.04-arm
+            arch: ARM64
+          - runner: ubuntu-24.04
+            arch: X64
     runs-on: ${{ matrix.runner }}
     env:
       ZIP_NAME: IPLUG2_DEPS_LINUX_${{ matrix.arch }}
@@ -140,6 +144,13 @@ jobs:
 
       - name: Build app, VST3 and CLAP
         run: cmake --build build --target IPlugEffect-app IPlugEffect-vst3 IPlugEffect-clap
+
+      - name: Check the binaries load
+        run: |
+          # Fails on unresolved symbols or missing shared libraries
+          for f in $(find build -name 'IPlugEffect*.so' -o -name IPlugEffect -type f -perm -u+x); do
+            echo "$f"; ldd -r "$f" | grep -E 'undefined symbol|not found' && exit 1 || true
+          done
 
   publish:
     name: Upload to release

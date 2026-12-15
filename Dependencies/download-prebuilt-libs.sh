@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+# Always work in the Dependencies folder, wherever this is run from
+cd "$(dirname "$0")"
+
 # Linux zips hold Skia headers and static libs for one CPU architecture
 linux_zip() {
   case "$(uname -m)" in
@@ -53,6 +56,7 @@ unzip -oq "$ZIP_FILE.zip"
 mkdir -p Build
 
 if [ -d Build/$FOLDER ]; then
+  echo "Replacing Build/$FOLDER"
   rm -r Build/$FOLDER
 fi
 
