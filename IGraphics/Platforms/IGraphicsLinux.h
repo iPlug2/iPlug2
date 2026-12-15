@@ -60,6 +60,7 @@
 // GL/glx.h must be included BEFORE this header (in the .cpp file) while Bool
 // is still defined from Xlib.h; the GLX_H include guard prevents re-inclusion.
 #include <atomic>
+#include <utility>
 #include <vector>
 #include "IPlugTimer.h"
 #include "IGraphics_select.h"
@@ -153,6 +154,7 @@ private:
 #endif
 
   void CalculateHostResize(int width, int height, int& designWidth, int& designHeight, float& scale);
+  void ResetHostParent();
   void ObserveHostParent(Window parent, bool notify);
   void NotifyHostParentResize(int width, int height);
   struct DispatchScope
@@ -203,6 +205,8 @@ private:
   Window mParentWnd = 0;
   Window mResizeParentWnd = 0;
   int mHostParentWidth = 0, mHostParentHeight = 0;
+  std::vector<std::pair<int, int>> mPendingParentSizes;
+  unsigned long mChildResizeSerial = 0;
   Atom mWMDeleteMessage = 0;
   Atom mXdndAware = 0, mXdndEnter = 0, mXdndPosition = 0, mXdndStatus = 0;
   Atom mXdndLeave = 0, mXdndDrop = 0, mXdndFinished = 0, mXdndSelection = 0;

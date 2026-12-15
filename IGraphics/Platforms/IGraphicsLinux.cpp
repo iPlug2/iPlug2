@@ -20,6 +20,7 @@
 #include <poll.h>
 #include <cerrno>
 #include <climits>
+#include <algorithm>
 #include <limits>
 #include <chrono>
 #include <string>
@@ -829,6 +830,8 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
 {
   StopTimer();
   mCloseRequested = false;
+  // A previous open may have failed after subscribing on another connection.
+  ResetHostParent();
   mDisplay = XOpenDisplay(nullptr);
   if (!mDisplay)
     return nullptr;
@@ -1108,8 +1111,7 @@ void IGraphicsLinux::CloseWindow()
 
   XCloseDisplay(mDisplay);
   mDisplay = nullptr;
-  mResizeParentWnd = 0;
-  mHostParentWidth = mHostParentHeight = 0;
+  ResetHostParent();
 }
 
 void IGraphicsLinux::ResetDrag()
@@ -1213,9 +1215,25 @@ void IGraphicsLinux::PlatformResize(bool parentHasResized)
   if (mDisplay && mPlugWnd)
   {
     // X11 window must be in physical pixels (WindowWidth/Height are logical).
-    auto w = (unsigned)(WindowWidth() * GetScreenScale());
-    auto h = (unsigned)(WindowHeight() * GetScreenScale());
+    const int w = static_cast<int>(WindowWidth() * GetScreenScale());
+    const int h = static_cast<int>(WindowHeight() * GetScreenScale());
+    if (mResizeParentWnd)
+    {
+      // During a drag the UI can pass through the last known parent size
+      // while earlier requests are still in flight.
+      if (!mPendingParentSizes.empty() || w != mHostParentWidth || h != mHostParentHeight)
+      {
+        // Hosts can coalesce or ignore requests. Bound the history even
+        // when a host never changes the size of its embedding window.
+        constexpr size_t maxPendingSizes = 64;
+        if (mPendingParentSizes.size() == maxPendingSizes)
+          mPendingParentSizes.erase(mPendingParentSizes.begin());
+        mPendingParentSizes.emplace_back(w, h);
+      }
+      mChildResizeSerial = NextRequest(mDisplay);
+    }
     XResizeWindow(mDisplay, mPlugWnd, w, h);
+    XFlush(mDisplay);
   }
 }
 
@@ -2444,6 +2462,14 @@ void IGraphicsLinux::ProcessX11Events()
   DispatchX11Events();
 }
 
+void IGraphicsLinux::ResetHostParent()
+{
+  mResizeParentWnd = 0;
+  mHostParentWidth = mHostParentHeight = 0;
+  mPendingParentSizes.clear();
+  mChildResizeSerial = 0;
+}
+
 void IGraphicsLinux::ObserveHostParent(Window parent, bool notify)
 {
   if (parent == mResizeParentWnd)
@@ -2456,7 +2482,7 @@ void IGraphicsLinux::ObserveHostParent(Window parent, bool notify)
   // This display belongs to the editor. Its only selection on a host window
   // is our StructureNotify subscription. Checked requests also handle a host
   // destroying the old container before we process the reparent event.
-  const auto select = [pConnection](Window window, uint32_t mask) {
+  const auto selectParentEvents = [pConnection](Window window, uint32_t mask) {
     auto* pError = xcb_request_check(pConnection, xcb_change_window_attributes_checked(
       pConnection, static_cast<xcb_window_t>(window), XCB_CW_EVENT_MASK, &mask));
     const bool ok = !pError;
@@ -2464,12 +2490,11 @@ void IGraphicsLinux::ObserveHostParent(Window parent, bool notify)
     return ok;
   };
   if (mResizeParentWnd)
-    select(mResizeParentWnd, XCB_EVENT_MASK_NO_EVENT);
-  mResizeParentWnd = 0;
-  mHostParentWidth = mHostParentHeight = 0;
+    selectParentEvents(mResizeParentWnd, XCB_EVENT_MASK_NO_EVENT);
+  ResetHostParent();
 
   if (!parent || parent == DefaultRootWindow(mDisplay) || !GetDelegate()->GetHostResizeEnabled() ||
-      !select(parent, XCB_EVENT_MASK_STRUCTURE_NOTIFY))
+      !selectParentEvents(parent, XCB_EVENT_MASK_STRUCTURE_NOTIFY))
     return;
 
   mResizeParentWnd = parent;
@@ -2497,8 +2522,16 @@ void IGraphicsLinux::NotifyHostParentResize(int width, int height)
 
   mHostParentWidth = width;
   mHostParentHeight = height;
-  // UI requests update IGraphics before the host acknowledges them. Skip that
-  // echo without dropping a size change on just one axis.
+  // A parent acknowledgement can arrive after the UI has moved on to a
+  // newer size. Retire skipped requests too, so a later host resize wins.
+  const auto match = std::find(mPendingParentSizes.begin(), mPendingParentSizes.end(), std::make_pair(width, height));
+  if (match != mPendingParentSizes.end())
+  {
+    mPendingParentSizes.erase(mPendingParentSizes.begin(), match + 1);
+    return;
+  }
+
+  mPendingParentSizes.clear();
   if (width > 0 && height > 0 && GetDelegate()->GetHostResizeEnabled() &&
       (width != static_cast<int>(WindowWidth() * GetScreenScale()) ||
        height != static_cast<int>(WindowHeight() * GetScreenScale())))
@@ -2555,6 +2588,12 @@ void IGraphicsLinux::DispatchX11Events()
           ce = next.xconfigure;
         }
       }
+
+      // The serial is the last request processed on our X11 connection.
+      // A child event queued before our latest resize cannot supersede it.
+      if (mChildResizeSerial && ce.serial < mChildResizeSerial)
+        break;
+      mChildResizeSerial = 0;
 
       const int physW = ce.width;
       const int physH = ce.height;

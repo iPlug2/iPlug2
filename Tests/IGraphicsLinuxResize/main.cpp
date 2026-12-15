@@ -117,11 +117,63 @@ static void TestParentResize()
   XResizeWindow(editor.mDisplay, editor.mParent, 640, 480);
   editor.Pump();
   editor.Expect(2, 800, 550);
+  Check(pGraphics->WindowWidth() == 640 && pGraphics->WindowHeight() == 480,
+        "Stale child event rolled back the UI resize");
+}
+
+static void TestDelayedParentAcknowledgements()
+{
+  Editor editor;
+  auto* pGraphics = editor.mDelegate.GetUI();
+  // A drag can issue several requests before the host catches up.
+  pGraphics->Resize(700, 500, 1.f);
+  pGraphics->Resize(720, 520, 1.f);
+  pGraphics->Resize(760, 560, 1.f);
+
+  XResizeWindow(editor.mDisplay, editor.mParent, 700, 500);
+  editor.Pump();
+  editor.Expect(0, 0, 0);
+  Check(pGraphics->WindowWidth() == 760 && pGraphics->WindowHeight() == 560,
+        "Delayed acknowledgement rolled back the editor size");
+
+  // The host may skip intermediate sizes. Once caught up, a resize back
+  // to a skipped size is a new host request.
+  XResizeWindow(editor.mDisplay, editor.mParent, 760, 560);
+  editor.Pump();
+  editor.Expect(0, 0, 0);
+  XResizeWindow(editor.mDisplay, editor.mParent, 720, 520);
+  editor.Pump();
+  editor.Expect(1, 720, 520);
+}
+
+static void TestDragThroughOriginalSize()
+{
+  Editor editor;
+  auto* pGraphics = editor.mDelegate.GetUI();
+  pGraphics->Resize(700, 500, 1.f);
+  pGraphics->Resize(640, 480, 1.f);
+  pGraphics->Resize(600, 440, 1.f);
+  XResizeWindow(editor.mDisplay, editor.mParent, 700, 500);
+  XResizeWindow(editor.mDisplay, editor.mParent, 640, 480);
+  editor.Pump();
+  editor.Expect(0, 0, 0);
+  Check(pGraphics->WindowWidth() == 600 && pGraphics->WindowHeight() == 440,
+        "Drag through the original size rolled back the editor");
+
+  // A host override invalidates the remaining request.
+  XResizeWindow(editor.mDisplay, editor.mParent, 620, 460);
+  editor.Pump();
+  editor.Expect(1, 620, 460);
+  XResizeWindow(editor.mDisplay, editor.mParent, 600, 440);
+  editor.Pump();
+  editor.Expect(2, 600, 440);
 }
 
 static void TestReparentAndClose()
 {
   Editor editor;
+  // A pending request on the old parent must not suppress a resize on the new one.
+  editor.mDelegate.GetUI()->Resize(900, 600, 1.f);
   const auto newParent = editor.CreateParent(720, 520);
   XReparentWindow(editor.mDisplay, editor.mChild, newParent, 0, 0);
   XDestroyWindow(editor.mDisplay, editor.mParent);
@@ -151,6 +203,8 @@ int main()
   try
   {
     TestParentResize();
+    TestDelayedParentAcknowledgements();
+    TestDragThroughOriginalSize();
     TestReparentAndClose();
     TestDisabledHostResize();
     return 0;
