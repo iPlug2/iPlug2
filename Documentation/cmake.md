@@ -700,7 +700,7 @@ emrun --no_emrun_detect index.html
   `Dependencies/download-prebuilt-libs.sh` on Linux to fetch prebuilt Skia
   `chrome/m158` headers and static libraries for x86_64 or arm64 into
   `Dependencies/Build/linux`, replacing what is there. They are built on
-  Ubuntu 22.04, so they need glibc 2.35 and libstdc++ 12 or newer. Alternatively, run
+  Ubuntu 22.04, so they need glibc 2.35 and libstdc++ 11 or newer. Alternatively, run
   `Dependencies/IGraphics/build-skia-linux.sh` to build the pinned revision
   from source (set `CC`/`CXX` to choose the compiler). Both install
   below `Dependencies/Build/linux`. To keep a source build elsewhere, set
