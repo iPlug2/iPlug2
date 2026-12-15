@@ -14,6 +14,8 @@ oli@mbp ~/Dev/iPlug2/Dependencies$ ./download-prebuilt-libs.sh
 
 You can add the argument "ios" to get the ios package.
 
+On Linux the script fetches Skia headers and static libs (Release, built on Ubuntu 22.04) for the machine's architecture, x86_64 or arm64, into `Build/linux`. Pass "linux-x64" or "linux-arm64" to pick one. Skia uses the system Fontconfig, Expat and FreeType, so install their development packages too. To build Skia from source instead, run `IGraphics/build-skia-linux.sh`.
+
 
 ## Faust
 

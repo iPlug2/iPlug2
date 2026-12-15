@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 set -eo pipefail
 
+# Linux zips hold Skia headers and static libs for one CPU architecture
+linux_zip() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo IPLUG2_DEPS_LINUX_X64 ;;
+    aarch64|arm64) echo IPLUG2_DEPS_LINUX_ARM64 ;;
+    *) echo "No prebuilt Linux libs for $(uname -m). Run IGraphics/build-skia-linux.sh instead." >&2; exit 1 ;;
+  esac
+}
+
 if [ "$1" == "" ]; then
   if [ "$(uname)" == "Darwin" ]; then
   ZIP_FILE=IPLUG2_DEPS_MAC
   FOLDER=mac
   elif [ "$(expr substr $(uname -s) 1 5)" == "Linux" ]; then
-  exit
+  ZIP_FILE=$(linux_zip)
+  FOLDER=linux
   else
   ZIP_FILE=IPLUG2_DEPS_WIN
   FOLDER=win
@@ -20,6 +30,18 @@ elif [ "$1" == "ios" ]; then
 elif [ "$1" == "win" ]; then
   ZIP_FILE=IPLUG2_DEPS_WIN
   FOLDER=win
+elif [ "$1" == "linux" ]; then
+  ZIP_FILE=$(linux_zip)
+  FOLDER=linux
+elif [ "$1" == "linux-x64" ]; then
+  ZIP_FILE=IPLUG2_DEPS_LINUX_X64
+  FOLDER=linux
+elif [ "$1" == "linux-arm64" ]; then
+  ZIP_FILE=IPLUG2_DEPS_LINUX_ARM64
+  FOLDER=linux
+else
+  echo "Usage: $0 [mac|ios|win|linux|linux-x64|linux-arm64]" >&2
+  exit 1
 fi
 
 
@@ -32,7 +54,8 @@ if [ -d Build/$FOLDER ]; then
   rm -r Build/$FOLDER
 fi
 
-if [ -d Build/src ]; then 
+# The Linux zip keeps its Skia headers in Build/linux/src, so Build/src stays
+if [ "$FOLDER" != "linux" ] && [ -d Build/src ]; then 
   rm -r Build/src
 fi
 

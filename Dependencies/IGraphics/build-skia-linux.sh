@@ -31,7 +31,11 @@ if [[ "$(git -C "$src" rev-parse HEAD)" != "$revision" ]]; then
 fi
 
 (cd "$src" && python3 tools/git-sync-deps)
-(cd "$src" && ./bin/gn gen "$out" --args='
+# Pass CC/CXX through to gn, e.g. CC=clang-15 CXX=clang++-15, to pick the compiler
+compiler_args=""
+[[ -n "${CC:-}" ]] && compiler_args+="cc=\"$CC\" "
+[[ -n "${CXX:-}" ]] && compiler_args+="cxx=\"$CXX\" "
+(cd "$src" && ./bin/gn gen "$out" --args="$compiler_args"'
   is_official_build=true
   is_debug=false
   skia_enable_ganesh=true
