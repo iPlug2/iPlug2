@@ -978,24 +978,19 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
   // WM protocols and size hints are only appropriate for top-level windows.
   // When embedded in a host parent, setting them causes the window manager to
   // adopt and reparent the plugin window, making it appear as a second window.
-  bool isTopLevel = (mParentWnd == (Window)XRootWindow(mDisplay, DefaultScreen(mDisplay)));
-  if (isTopLevel)
+  if (mParentWnd == root)
   {
     XSetWMProtocols(mDisplay, mPlugWnd, &mWMDeleteMessage, 1);
-
-    // Tell the WM the fixed (or resizable) size range so it doesn't arbitrarily
-    // resize the plugin window to the screen dimensions on first map.
-    XSizeHints hints = {};
-    hints.flags = PSize | PMinSize;
-    hints.width = WindowWidth();
-    hints.height = WindowHeight();
-    hints.min_width = WindowWidth();
-    hints.min_height = WindowHeight();
-    XSetWMNormalHints(mDisplay, mPlugWnd, &hints);
+    // CLAP's guiShow sets the title and transient parent before the first map.
+#if !defined CLAP_API
+    SetX11FloatingVisible(true);
+#endif
   }
-
-  XMapWindow(mDisplay, mPlugWnd);
-  XFlush(mDisplay);
+  else
+  {
+    XMapWindow(mDisplay, mPlugWnd);
+    XFlush(mDisplay);
+  }
 
 #ifdef IGRAPHICS_GL
   bool initialized = false;
@@ -1047,16 +1042,19 @@ void* IGraphicsLinux::OpenWindow(void* pParent)
 
 bool IGraphicsLinux::SetX11FloatingVisible(bool visible)
 {
-  if (!mDisplay || !mPlugWnd || mCloseRequested || mParentWnd != DefaultRootWindow(mDisplay))
+  if (!mDisplay || !mPlugWnd || mParentWnd != DefaultRootWindow(mDisplay))
     return false;
 
   if (visible)
   {
+    // LayoutUI may have set resize constraints after window creation.
+    UpdateX11SizeHints();
     XMapWindow(mDisplay, mPlugWnd);
     mNeedsRedraw = true;
   }
   else
   {
+    mCloseRequested = false;
     HideTooltip();
     XUnmapWindow(mDisplay, mPlugWnd);
   }
@@ -1070,6 +1068,8 @@ void IGraphicsLinux::SetX11FloatingHints(const char* title, Window transientPare
     return;
 
   XStoreName(mDisplay, mPlugWnd, title);
+  XChangeProperty(mDisplay, mPlugWnd, XInternAtom(mDisplay, "_NET_WM_NAME", 0),
+                  mUTF8StringAtom, 8, PropModeReplace, reinterpret_cast<const unsigned char*>(title), std::strlen(title));
   if (transientParent)
     XSetTransientForHint(mDisplay, mPlugWnd, transientParent);
   XFlush(mDisplay);
@@ -1227,8 +1227,23 @@ void IGraphicsLinux::DrawTooltip()
   XFreeGC(mDisplay, gc);
 }
 
+void IGraphicsLinux::UpdateX11SizeHints()
+{
+  XSizeHints hints{};
+  hints.flags = PSize | PMinSize;
+  hints.width = static_cast<int>(WindowWidth() * GetScreenScale());
+  hints.height = static_cast<int>(WindowHeight() * GetScreenScale());
+  // Ask the same constraints as host resizes for the smallest physical size.
+  hints.min_width = hints.min_height = 1;
+  ConstrainHostResize(hints.min_width, hints.min_height);
+  XSetWMNormalHints(mDisplay, mPlugWnd, &hints);
+}
+
 void IGraphicsLinux::PlatformResize(bool parentHasResized)
 {
+  if (mDisplay && mPlugWnd && mParentWnd == DefaultRootWindow(mDisplay))
+    UpdateX11SizeHints();
+
   // When handling a ConfigureNotify, the X server already sized our window.
   // Calling XResizeWindow here would create an oscillation.
   if (mInConfigureNotify)

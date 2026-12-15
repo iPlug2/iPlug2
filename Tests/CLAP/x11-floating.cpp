@@ -1,7 +1,10 @@
 // Exercise the plug-in's floating CLAP GUI from the host main thread.
 #include <clap/clap.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <initializer_list>
 #include <cstdio>
 #include <cstdlib>
@@ -55,7 +58,7 @@ struct Host
       [](const clap_host_t*) { return false; },
       [](const clap_host_t*) { return false; },
       [](const clap_host_t* host, bool wasDestroyed) {
-        Require(wasDestroyed && !From(host).mGuiClosed, "unexpected notification of editor close");
+        Require(!wasDestroyed && !From(host).mGuiClosed, "unexpected notification of editor close");
         From(host).mGuiClosed = true;
       }
     };
@@ -67,21 +70,40 @@ struct Host
   }
 };
 
+static constexpr char kTitle[] = "iPlug2 X11 テスト";
+
+template <typename Predicate>
+static void WaitFor(Predicate ready, const char* message)
+{
+  using namespace std::chrono;
+  const auto deadline = steady_clock::now() + seconds(2);
+  while (!ready())
+  {
+    Require(steady_clock::now() < deadline, message);
+    std::this_thread::sleep_for(milliseconds(5));
+  }
+}
+
 static Window FindWindow(Display* display)
 {
   Window root, parent, *children = nullptr;
   unsigned count = 0;
+  const Atom name = XInternAtom(display, "_NET_WM_NAME", False);
+  const Atom utf8 = XInternAtom(display, "UTF8_STRING", False);
   Window found = 0;
   Require(XQueryTree(display, DefaultRootWindow(display), &root, &parent, &children, &count), "could not query root window");
   for (unsigned i = 0; i < count; ++i)
   {
-    char* name = nullptr;
-    if (XFetchName(display, children[i], &name) && name)
-    {
-      if (!std::strcmp(name, "iPlug2 X11 floating test"))
-        found = children[i];
-      XFree(name);
-    }
+    Atom type;
+    int format;
+    unsigned long size, remaining;
+    unsigned char* data = nullptr;
+    if (XGetWindowProperty(display, children[i], name, 0, 256, False, utf8, &type, &format,
+                           &size, &remaining, &data) == Success && type == utf8 && format == 8 &&
+        size == sizeof(kTitle) - 1 && !remaining && !std::memcmp(data, kTitle, size))
+      found = children[i];
+    if (data)
+      XFree(data);
   }
   if (children)
     XFree(children);
@@ -113,20 +135,44 @@ int main(int argc, char** argv)
   Require(gui && timers, "missing GUI or timer extension");
   Require(gui->is_api_supported(plugin, CLAP_WINDOW_API_X11, false) &&
           gui->is_api_supported(plugin, CLAP_WINDOW_API_X11, true), "missing X11 API");
+  Require(gui->is_api_supported(plugin, nullptr, true) && gui->is_api_supported(plugin, "", true) &&
+          !gui->is_api_supported(plugin, "", false), "unexpected omitted API support");
+  clap_window_t parent{};
+  parent.api = CLAP_WINDOW_API_X11;
+  parent.x11 = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 10, 10, 0, 0, 0);
+  XSync(display, False);
   for (const char* api : {CLAP_WINDOW_API_X11, ""})
   {
     state.mGuiClosed = false;
     Require(gui->create(plugin, api, true), "create failed");
-    gui->suggest_title(plugin, "iPlug2 X11 floating test");
+    Require(gui->set_scale(plugin, 1.), "initial scale failed");
+    gui->suggest_title(plugin, kTitle);
+    Require(gui->set_transient(plugin, &parent), "set_transient failed");
     Require(gui->show(plugin), "show failed");
-    const Window window = FindWindow(display);
-    Require(window != 0, "floating X11 window not found");
+    Window window = 0;
+    // Xlib queues requests on the editor's connection independently of ours.
+    WaitFor([&] { return (window = FindWindow(display)) != 0; }, "missing UTF-8 title");
     auto checkVisibility = [&](int expected) {
-      XWindowAttributes attrs{};
-      Require(FindWindow(display) == window && XGetWindowAttributes(display, window, &attrs) &&
-              attrs.map_state == expected, "window identity or map state changed unexpectedly");
+      WaitFor([&] {
+        XWindowAttributes attrs{};
+        return FindWindow(display) == window && XGetWindowAttributes(display, window, &attrs) &&
+               attrs.map_state == expected;
+      }, "window identity or map state changed unexpectedly");
     };
     checkVisibility(IsViewable);
+    Window transient = 0;
+    Require(XGetTransientForHint(display, window, &transient) && transient == parent.x11, "wrong transient parent");
+    XSizeHints hints{};
+    long supplied = 0;
+    Require(XGetWMNormalHints(display, window, &hints, &supplied) && (hints.flags & PMinSize) &&
+            hints.min_width > 0 && hints.min_height > 0, "missing minimum size");
+    Require(gui->set_scale(plugin, 2.), "scale change failed");
+    WaitFor([&] {
+      timers->on_timer(plugin, state.mTimer);
+      XSizeHints scaled{};
+      return XGetWMNormalHints(display, window, &scaled, &supplied) && (scaled.flags & PMinSize) &&
+             scaled.min_width == 2 * hints.min_width && scaled.min_height == 2 * hints.min_height;
+    }, "minimum size did not follow display scale");
     const clap_id timer = state.mTimer;
     Require(gui->hide(plugin), "hide failed");
     checkVisibility(IsUnmapped);
@@ -134,20 +180,30 @@ int main(int argc, char** argv)
     checkVisibility(IsViewable);
     Require(state.mTimer == timer && timer != CLAP_INVALID_ID, "timer changed across hide/show");
 
+    Require(!state.mGuiClosed, "host hide triggered a close notification");
     XEvent event{};
     event.xclient.type = ClientMessage;
     event.xclient.window = window;
     event.xclient.message_type = XInternAtom(display, "WM_PROTOCOLS", False);
     event.xclient.format = 32;
     event.xclient.data.l[0] = XInternAtom(display, "WM_DELETE_WINDOW", False);
-    Require(XSendEvent(display, window, False, NoEventMask, &event), "could not send close event");
-    XSync(display, False);
-    timers->on_timer(plugin, timer);
-    timers->on_timer(plugin, timer);
-    Require(state.mGuiClosed && state.mTimer == CLAP_INVALID_ID && !FindWindow(display), "native close failed");
-    Require(!gui->show(plugin), "show succeeded before destroy acknowledgement");
+    for (int i = 0; i < 2; ++i)
+    {
+      state.mGuiClosed = false;
+      Require(XSendEvent(display, window, False, NoEventMask, &event), "could not send close event");
+      XSync(display, False);
+      timers->on_timer(plugin, timer);
+      timers->on_timer(plugin, timer);
+      Require(state.mGuiClosed && state.mTimer == timer, "native close failed");
+      checkVisibility(IsUnmapped);
+      Require(gui->show(plugin), "show after native close failed");
+      checkVisibility(IsViewable);
+    }
     gui->destroy(plugin);
+    Require(state.mTimer == CLAP_INVALID_ID, "timer still registered");
+    WaitFor([&] { return !FindWindow(display); }, "window still present after destroy");
   }
+  XDestroyWindow(display, parent.x11);
   plugin->destroy(plugin);
   entry->deinit();
   dlclose(library);

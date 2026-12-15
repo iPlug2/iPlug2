@@ -921,7 +921,7 @@ bool IPlugCLAP::guiIsApiSupported(const char* api, bool isFloating) noexcept
   return !isFloating && !strcmp(api, CLAP_WINDOW_API_WIN32);
 #elif defined OS_LINUX
 #if !defined NO_IGRAPHICS
-  return api && !strcmp(api, CLAP_WINDOW_API_X11);
+  return (isFloating && (!api || !*api)) || (api && !strcmp(api, CLAP_WINDOW_API_X11));
 #else
   return api && !isFloating && !strcmp(api, CLAP_WINDOW_API_X11);
 #endif
@@ -984,8 +984,6 @@ bool IPlugCLAP::implementsGui() const noexcept
 bool IPlugCLAP::guiCreate(const char* api, bool isFloating) noexcept
 {
 #if defined OS_LINUX && !defined NO_IGRAPHICS
-  if (isFloating && (!api || !*api))
-    api = CLAP_WINDOW_API_X11;
   if (mX11Floating || !HasUI() || !guiIsApiSupported(api, isFloating) || !PrepareGraphics())
     return false;
 
@@ -1024,15 +1022,19 @@ bool IPlugCLAP::guiShow() noexcept
   {
     if (mX11FloatingClosed)
       return false;
-    if (!mGUIOpen && !GUIWindowAttach(nullptr))
-      return false;
+    if (!mGUIOpen)
+    {
+      if (!GUIWindowAttach(nullptr))
+        return false;
+      mX11FloatingHidden = true;
+    }
     if (mX11FloatingHidden)
     {
+      ApplyX11FloatingHints();
       if (!static_cast<IGraphicsLinux*>(GetUI())->SetX11FloatingVisible(true))
         return false;
       mX11FloatingHidden = false;
     }
-    ApplyX11FloatingHints();
     return true;
   }
 #endif
@@ -1392,6 +1394,18 @@ void IPlugCLAP::onMainThread() noexcept
 void IPlugCLAP::CheckLinuxGuiClosed() noexcept
 {
   auto* pGraphics = static_cast<IGraphicsLinux*>(GetUI());
+  if (mX11Floating && pGraphics && pGraphics->WindowCloseRequested() && pGraphics->WindowIsOpen())
+  {
+    const bool wasVisible = !mX11FloatingHidden;
+    if (pGraphics->SetX11FloatingVisible(false))
+    {
+      mX11FloatingHidden = true;
+      if (wasVisible && GetClapHost().canUseGui())
+        GetClapHost().guiClosed(false);
+      return;
+    }
+  }
+
   if (!pGraphics || pGraphics->WindowCloseRequested() || !pGraphics->WindowIsOpen())
   {
     UnregisterLinuxHostCallbacks();

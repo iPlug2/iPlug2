@@ -99,7 +99,9 @@ public:
   void OnDisplayTimer();
   /** Called by CLAP host posix-fd callback to drain pending X11 events. */
   void ProcessX11Events();
+  /** Map a floating editor or hide it and acknowledge a pending WM close. */
   bool SetX11FloatingVisible(bool visible);
+  /** Set the floating editor title and optional transient parent before mapping or while open. */
   void SetX11FloatingHints(const char* title, Window transientParent);
   /** A native close is completed by the owner after X11 dispatch returns. */
   bool WindowCloseRequested() const { return mCloseRequested; }
@@ -154,6 +156,7 @@ private:
   GC mCPUGC = nullptr;
 #endif
 
+  void UpdateX11SizeHints();
   void CalculateHostResize(int width, int height, int& designWidth, int& designHeight, float& scale);
   struct DispatchScope
   {

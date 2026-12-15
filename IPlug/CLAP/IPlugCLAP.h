@@ -203,6 +203,7 @@ private:
   void onPosixFd(int fd, clap_posix_fd_flags_t flags) noexcept override;
   bool RegisterLinuxHostCallbacks() noexcept;
   void UnregisterLinuxHostCallbacks() noexcept;
+  void ApplyX11FloatingHints() noexcept;
   void CheckLinuxGuiClosed() noexcept;
   clap_id mLinuxTimerId = CLAP_INVALID_ID;
   int mLinuxFd = -1;
@@ -248,7 +249,6 @@ private:
   bool mX11FloatingClosed = false;
   uintptr_t mX11TransientParent = 0;
   WDL_String mX11Title;
-  void ApplyX11FloatingHints() noexcept;
 #endif
 };
 
