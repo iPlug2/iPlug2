@@ -57,13 +57,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang-15 ninja-build pkg-config python3 git zip \
+            ninja-build pkg-config python3 git zip \
             libfontconfig-dev libexpat1-dev libfreetype-dev libgl-dev
 
       - name: Build Skia
         env:
-          CC: clang-15
-          CXX: clang++-15
+          CC: gcc
+          CXX: g++
         run: SKIA_JOBS=$(nproc) ./Dependencies/IGraphics/build-skia-linux.sh
 
       - name: Package headers and libs
