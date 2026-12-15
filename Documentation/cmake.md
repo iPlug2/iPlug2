@@ -699,12 +699,13 @@ emrun --no_emrun_detect index.html
 - NanoVG/GL3 remains the default. For Skia/GL3 or Skia/CPU, run
   `Dependencies/download-prebuilt-libs.sh` on Linux to fetch prebuilt Skia
   `chrome/m158` headers and static libraries for x86_64 or arm64 into
-  `Dependencies/Build/linux`. They are built on Ubuntu 22.04, so they need
-  that distro's libstdc++ or newer. Alternatively, run
+  `Dependencies/Build/linux`, replacing what is there. They are built on
+  Ubuntu 22.04, so they need glibc 2.35 and libstdc++ 12 or newer. Alternatively, run
   `Dependencies/IGraphics/build-skia-linux.sh` to build the pinned revision
   from source (set `CC`/`CXX` to choose the compiler). Both install
-  below `Dependencies/Build/linux` (or set `IPLUG_SKIA_LINUX_DIR` to an
-  alternative installation directory for the build script and CMake).
+  below `Dependencies/Build/linux`. To keep a source build elsewhere, set
+  `IPLUG_SKIA_LINUX_DIR` for the build script and CMake (the download script
+  always writes to `Dependencies/Build/linux`).
   Either way, Skia uses the system Fontconfig, Expat and FreeType, so install
   their development packages (e.g. `libfontconfig-dev libexpat1-dev libfreetype-dev`).
   Required archives: `libskia.a`, `libsvg.a`, `libskparagraph.a`,

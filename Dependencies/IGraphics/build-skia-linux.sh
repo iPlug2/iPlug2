@@ -31,7 +31,8 @@ if [[ "$(git -C "$src" rev-parse HEAD)" != "$revision" ]]; then
 fi
 
 (cd "$src" && python3 tools/git-sync-deps)
-# Pass CC/CXX through to gn, e.g. CC=clang-15 CXX=clang++-15, to pick the compiler
+# Pass CC/CXX through to gn to pick the compiler. Set both, each to a single
+# executable, e.g. CC=clang-15 CXX=clang++-15
 compiler_args=""
 [[ -n "${CC:-}" ]] && compiler_args+="cc=\"$CC\" "
 [[ -n "${CXX:-}" ]] && compiler_args+="cxx=\"$CXX\" "
