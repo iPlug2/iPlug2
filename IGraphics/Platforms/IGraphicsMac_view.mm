@@ -111,7 +111,7 @@ static int MacKeyEventToVK(NSEvent* pEvent, int& flag)
       if (code >= NSF1FunctionKey && code <= NSF24FunctionKey)
       {
         flag |= kFVIRTKEY;
-        code += (int) kVK_F1 - (int) NSF1FunctionKey;
+        code += static_cast<int>(kVK_F1) - static_cast<int>(NSF1FunctionKey);
       }
       else
       {

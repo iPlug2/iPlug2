@@ -19,13 +19,18 @@ if(NOT TARGET iPlug2::APP)
   set(RTAUDIO_DIR ${IPLUG_DEPS_DIR}/RTAudio)
   set(RTMIDI_DIR ${IPLUG_DEPS_DIR}/RTMidi)
   
+  set(IPLUG2_APP_RT_SRC
+    ${RTAUDIO_DIR}/RtAudio.cpp
+    ${RTMIDI_DIR}/RtMidi.cpp
+    CACHE INTERNAL "APP third-party RtAudio/RtMidi source files"
+  )
+
   set(IPLUG2_APP_SRC
     ${IPLUG2_DIR}/IPlug/APP/IPlugAPP.cpp
     ${IPLUG2_DIR}/IPlug/APP/IPlugAPP_dialog.cpp
     ${IPLUG2_DIR}/IPlug/APP/IPlugAPP_host.cpp
     ${IPLUG2_DIR}/IPlug/APP/IPlugAPP_main.cpp
-    ${RTAUDIO_DIR}/RtAudio.cpp
-    ${RTMIDI_DIR}/RtMidi.cpp
+    ${IPLUG2_APP_RT_SRC}
     CACHE INTERNAL "APP source files"
   )
 
@@ -181,9 +186,7 @@ function(iplug_configure_app target project_name)
   target_link_libraries(${target} PUBLIC iPlug2::APP)
 
   # Silence warnings in third-party RtAudio/RtMidi sources
-  set(_rt_src ${IPLUG2_APP_SRC})
-  list(FILTER _rt_src INCLUDE REGEX "/Rt(Audio|Midi)\\.cpp$")
-  set_source_files_properties(${_rt_src}
+  set_source_files_properties(${IPLUG2_APP_RT_SRC}
     TARGET_DIRECTORY ${target}
     PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>"
   )
