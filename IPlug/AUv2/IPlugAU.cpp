@@ -50,16 +50,22 @@ private:
 
 struct IPlugAU::CStrLocal : WDL_TypedBuf<char>
 {
+  // Always holds a NUL-terminated string: empty if cfStr is null or conversion fails
   CStrLocal(CFStringRef cfStr)
   {
     if (cfStr)
     {
       // UTF-8 may need more bytes than UTF-16 code units, +1 for NUL
-      Resize((int) CFStringGetMaximumSizeForEncoding(CFStringGetLength(cfStr), kCFStringEncodingUTF8) + 1);
-      if (!CFStringGetCString(cfStr, Get(), GetSize(), kCFStringEncodingUTF8))
-        Get()[0] = '\0';
+      const CFIndex maxSize = CFStringGetMaximumSizeForEncoding(CFStringGetLength(cfStr), kCFStringEncodingUTF8);
+      if (maxSize != kCFNotFound && maxSize < INT_MAX && ResizeOK((int) maxSize + 1))
+        mConverted = CFStringGetCString(cfStr, Get(), GetSize(), kCFStringEncodingUTF8);
     }
+
+    if (!mConverted && ResizeOK(1))
+      Get()[0] = '\0';
   }
+
+  bool mConverted = false;
 };
 
 #pragma mark - Utilities
@@ -1269,7 +1275,7 @@ OSStatus IPlugAU::SetProperty(AudioUnitPropertyID propID, AudioUnitScope scope, 
     case kAudioUnitProperty_ContextName:
     {
       CStrLocal str(*(CFStringRef*) pData);
-      if (str.Get())
+      if (str.mConverted)
         mTrackName.Set(str.Get());
       return noErr;
     }
