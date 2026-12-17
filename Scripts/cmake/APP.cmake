@@ -19,13 +19,18 @@ if(NOT TARGET iPlug2::APP)
   set(RTAUDIO_DIR ${IPLUG_DEPS_DIR}/RTAudio)
   set(RTMIDI_DIR ${IPLUG_DEPS_DIR}/RTMidi)
   
+  set(IPLUG2_APP_RT_SRC
+    ${RTAUDIO_DIR}/RtAudio.cpp
+    ${RTMIDI_DIR}/RtMidi.cpp
+    CACHE INTERNAL "APP third-party RtAudio/RtMidi source files"
+  )
+
   set(IPLUG2_APP_SRC
     ${IPLUG2_DIR}/IPlug/APP/IPlugAPP.cpp
     ${IPLUG2_DIR}/IPlug/APP/IPlugAPP_dialog.cpp
     ${IPLUG2_DIR}/IPlug/APP/IPlugAPP_host.cpp
     ${IPLUG2_DIR}/IPlug/APP/IPlugAPP_main.cpp
-    ${RTAUDIO_DIR}/RtAudio.cpp
-    ${RTMIDI_DIR}/RtMidi.cpp
+    ${IPLUG2_APP_RT_SRC}
     CACHE INTERNAL "APP source files"
   )
 
@@ -180,6 +185,12 @@ endif()
 function(iplug_configure_app target project_name)
   target_link_libraries(${target} PUBLIC iPlug2::APP)
 
+  # Silence warnings in third-party RtAudio/RtMidi sources
+  set_source_files_properties(${IPLUG2_APP_RT_SRC}
+    TARGET_DIRECTORY ${target}
+    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>"
+  )
+
   # On Apple platforms, set language properties on the actual target sources
   # (set_source_files_properties on INTERFACE library sources doesn't propagate)
   if(APPLE)
@@ -193,7 +204,7 @@ function(iplug_configure_app target project_name)
       TARGET_DIRECTORY ${target}
       PROPERTIES
       LANGUAGE OBJCXX
-      COMPILE_FLAGS "-Wno-deprecated-declarations -include ${IPLUG_DIR}/IPlugOBJCPrefix.pch"
+      COMPILE_FLAGS "-w -include ${IPLUG_DIR}/IPlugOBJCPrefix.pch"
     )
   endif()
 
@@ -201,7 +212,7 @@ function(iplug_configure_app target project_name)
     set_source_files_properties(${IPLUG2_SWELL_SRC}
       TARGET_DIRECTORY ${target}
       PROPERTIES
-      COMPILE_FLAGS "-Wno-deprecated-declarations -Wno-unused-parameter -fsigned-char"
+      COMPILE_FLAGS "-w -fsigned-char"
     )
   endif()
 

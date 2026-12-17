@@ -14,7 +14,10 @@
 
 #if defined IGRAPHICS_NANOVG
   #if defined IGRAPHICS_METAL
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wshorten-64-to-32"
     #include "nanovg_mtl.m"
+    #pragma clang diagnostic pop
   #endif
   #if defined IGRAPHICS_FREETYPE
     #define FONS_USE_FREETYPE
