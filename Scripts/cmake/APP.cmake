@@ -180,6 +180,14 @@ endif()
 function(iplug_configure_app target project_name)
   target_link_libraries(${target} PUBLIC iPlug2::APP)
 
+  # Silence warnings in third-party RtAudio/RtMidi sources
+  set(_rt_src ${IPLUG2_APP_SRC})
+  list(FILTER _rt_src INCLUDE REGEX "/Rt(Audio|Midi)\\.cpp$")
+  set_source_files_properties(${_rt_src}
+    TARGET_DIRECTORY ${target}
+    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>"
+  )
+
   # On Apple platforms, set language properties on the actual target sources
   # (set_source_files_properties on INTERFACE library sources doesn't propagate)
   if(APPLE)
@@ -193,7 +201,7 @@ function(iplug_configure_app target project_name)
       TARGET_DIRECTORY ${target}
       PROPERTIES
       LANGUAGE OBJCXX
-      COMPILE_FLAGS "-Wno-deprecated-declarations -include ${IPLUG_DIR}/IPlugOBJCPrefix.pch"
+      COMPILE_FLAGS "-w -include ${IPLUG_DIR}/IPlugOBJCPrefix.pch"
     )
   endif()
 
@@ -201,7 +209,7 @@ function(iplug_configure_app target project_name)
     set_source_files_properties(${IPLUG2_SWELL_SRC}
       TARGET_DIRECTORY ${target}
       PROPERTIES
-      COMPILE_FLAGS "-Wno-deprecated-declarations -Wno-unused-parameter -fsigned-char"
+      COMPILE_FLAGS "-w -fsigned-char"
     )
   endif()
 
