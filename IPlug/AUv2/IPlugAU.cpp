@@ -50,14 +50,22 @@ private:
 
 struct IPlugAU::CStrLocal : WDL_TypedBuf<char>
 {
+  // Always holds a NUL-terminated string: empty if cfStr is null or conversion fails
   CStrLocal(CFStringRef cfStr)
   {
     if (cfStr)
     {
-      Resize((int) CFStringGetLength(cfStr) + 1);
-      CFStringGetCString(cfStr, Get(), GetSize(), kCFStringEncodingUTF8);
+      // UTF-8 may need more bytes than UTF-16 code units, +1 for NUL
+      const CFIndex maxSize = CFStringGetMaximumSizeForEncoding(CFStringGetLength(cfStr), kCFStringEncodingUTF8);
+      if (maxSize != kCFNotFound && maxSize < INT_MAX && ResizeOK((int) maxSize + 1))
+        mConverted = CFStringGetCString(cfStr, Get(), GetSize(), kCFStringEncodingUTF8);
     }
+
+    if (!mConverted && ResizeOK(1))
+      Get()[0] = '\0';
   }
+
+  bool mConverted = false;
 };
 
 #pragma mark - Utilities
@@ -1266,13 +1274,9 @@ OSStatus IPlugAU::SetProperty(AudioUnitPropertyID propID, AudioUnitScope scope, 
     //NO_OP(kAudioUnitProperty_ContextName);               // 25,
     case kAudioUnitProperty_ContextName:
     {
-      CFStringRef inStr = *(CFStringRef*) pData;
-      CFIndex bufferSize = CFStringGetLength(inStr) + 1; // The +1 is for having space for the string to be NUL terminated
-      char buffer[bufferSize];
-      if (CFStringGetCString(inStr, buffer, bufferSize, kCFStringEncodingUTF8))
-      {
-          mTrackName.Set(buffer);
-      }
+      CStrLocal str(*(CFStringRef*) pData);
+      if (str.mConverted)
+        mTrackName.Set(str.Get());
       return noErr;
     }
     NO_OP(kAudioUnitProperty_RenderQuality);             // 26,
