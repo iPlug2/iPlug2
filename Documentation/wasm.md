@@ -224,6 +224,20 @@ Add CSS custom properties to the template stylesheet, or to any stylesheet loade
 
 For more specific styling, the DOM uses these class hooks: `.iplug-popup-menu`, `.iplug-popup-menu__panel`, `.iplug-popup-menu__item`, `.iplug-popup-menu__check`, `.iplug-popup-menu__submenu-indicator`, `.iplug-popup-menu__title`, and `.iplug-popup-menu__separator`.
 
+### Text Entry
+
+By default text entries are an HTML `<input>` laid over the canvas, using the font, size, alignment and text entry colors of the control's `IText`. This supports IME composition, mobile virtual keyboards, the system clipboard, undo and screen readers. Return, Tab or clicking elsewhere commits the text, Escape cancels.
+
+The element is added next to the canvas (in the component's shadow root, if there is one) with the class and part name `iplug-text-entry` / `text-entry`. Its styles are set inline, so overrides need `!important`:
+
+```css
+iplug-myplugin::part(text-entry) {
+  border-radius: 4px !important;
+}
+```
+
+`IGraphics::AttachTextEntryControl()` replaces it with a text entry drawn by IGraphics. That looks the same on every platform, but on the web it has no IME or virtual keyboard support, and its clipboard is private to the plug-in.
+
 ## Debugging
 
 ### Console Messages

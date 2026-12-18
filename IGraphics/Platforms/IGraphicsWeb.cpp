@@ -465,6 +465,203 @@ EM_JS(void, iplug_popup_menu_show_js, (void* pGraphics, double viewportX, double
   }, 0);
 });
 
+// Platform text entry: an <input> laid over the canvas, so that IME composition,
+// mobile virtual keyboards, the system clipboard, undo and assistive technology
+// all work. The element is a sibling of the canvas, so it shares the canvas'
+// scrolling, CSS transforms, Shadow DOM scope and fullscreen element.
+// Coordinates and sizes are in logical (unscaled) IGraphics units.
+EM_JS(void, iplug_text_entry_show_js, (void* pGraphics, emscripten::EM_VAL canvasHandle, const char* str, const char* label, const char* fontFamily,
+                                       double fontSize, double x, double y, double w, double h, double scale, const char* align, int valign,
+                                       const char* fgColor, const char* bgColor, int maxLength, int numeric, const char* inputMode), {
+  if (Module.iplugTextEntry) {
+    // Opening an entry programmatically replaces one that is still open
+    Module.iplugTextEntry.finish(Module.iplugTextEntry.pGraphics !== pGraphics, false);
+  }
+
+  var canvas = Emval.toValue(canvasHandle);
+  var doc = canvas.ownerDocument;
+  var win = doc.defaultView;
+  var input = doc.createElement("input");
+  var entry = { pGraphics: pGraphics, input: input, scale: scale };
+  var done = false;
+  var refocusing = false;
+
+  // iOS zooms the page when an input with a font size below 16px gets the focus.
+  // Lay the input out larger and scale it down with a transform instead.
+  var isIOS = (/iP(hone|ad|od)/).test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  input.type = "text"; // not "number", which rejects units, has no selection API and adds a spinner
+  input.className = "iplug-text-entry";
+  input.setAttribute("part", "text-entry");
+  input.setAttribute("aria-label", UTF8ToString(label));
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("autocapitalize", "off");
+  input.setAttribute("autocorrect", "off");
+  input.setAttribute("enterkeyhint", "done");
+  input.spellcheck = false;
+  input.inputMode = UTF8ToString(inputMode);
+  if (maxLength > 0) input.maxLength = maxLength;
+  input.value = UTF8ToString(str);
+
+  var style = input.style;
+  style.all = "initial"; // isolate from the page's own input styling
+  style.position = "absolute";
+  style.zIndex = "1";
+  style.boxSizing = "border-box";
+  style.margin = "0";
+  style.border = "0";
+  style.borderRadius = "0";
+  style.outline = "none";
+  style.appearance = "none";
+  style.webkitAppearance = "none";
+  style.userSelect = "text";
+  style.webkitUserSelect = "text";
+  style.cursor = "text";
+  style.fontFamily = UTF8ToString(fontFamily);
+  style.textAlign = UTF8ToString(align);
+  style.color = UTF8ToString(fgColor);
+  style.caretColor = style.color;
+  style.backgroundColor = UTF8ToString(bgColor);
+  style.transformOrigin = "0 0";
+
+  entry.layout = function() {
+    var fontPx = fontSize * entry.scale;
+    var zoom = isIOS && fontPx > 0 && fontPx < 16 ? 16 / fontPx : 1;
+    var k = entry.scale * zoom;
+    var slack = Math.max(0, h * k - fontPx * zoom * 1.2); // 1.2: room for descenders
+    style.width = w * k + "px";
+    style.height = h * k + "px";
+    style.fontSize = fontPx * zoom + "px";
+    style.padding = "0";
+    // A single line input centres its text in the content box
+    if (valign === 0) style.paddingBottom = slack + "px";
+    else if (valign === 2) style.paddingTop = slack + "px";
+    style.transform = "none";
+
+    // Measure where the origin of the containing block ended up rather than
+    // assuming it, as it depends on the page (and on CSS containment)
+    style.left = "0px";
+    style.top = "0px";
+    var origin = input.getBoundingClientRect();
+    var rect = canvas.getBoundingClientRect();
+    var inputScale = origin.width > 0 ? origin.width / (w * k) : 1;
+    var canvasScale = canvas.offsetWidth ? rect.width / canvas.offsetWidth : 1;
+    var relScale = canvasScale / inputScale; // not 1 if the canvas itself has a transform
+    style.left = (rect.left - origin.left) / inputScale + (canvas.clientLeft + x * entry.scale) * relScale + "px";
+    style.top = (rect.top - origin.top) / inputScale + (canvas.clientTop + y * entry.scale) * relScale + "px";
+    style.transform = "scale(" + relScale / zoom + ")";
+  };
+
+  // Every way of closing the entry ends up here, exactly once
+  entry.finish = function(notify, commit) {
+    if (done) return;
+    done = true;
+    Module.iplugTextEntry = null;
+
+    win.removeEventListener("pointerdown", onPointerDown, true);
+    win.removeEventListener("touchstart", onTouch, true);
+    win.removeEventListener("touchend", onTouch, true);
+    win.removeEventListener("resize", entry.layout);
+
+    var value = input.value;
+    if (numeric) {
+      // Decimal keypads type the decimal separator of the locale
+      value = value.indexOf(".") < 0 ? value.replace(",", ".") : value.replace(/,/g, "");
+    }
+    input.remove();
+
+    if (notify) {
+      Module.ccall("iplug_text_entry_finished", null, ["number", "string", "number"], [pGraphics, value, commit ? 1 : 0]);
+    }
+  };
+
+  // The canvas handlers may prevent the default action of a press, in which case
+  // the input doesn't lose the focus. Commit before the press reaches IGraphics.
+  var onPointerDown = function(e) {
+    if (e.composedPath()[0] !== input) entry.finish(true, true);
+  };
+
+  // Mobile browsers only raise the virtual keyboard if the focus is set at the
+  // end of a tap, but IGraphics controls open text entries when it starts
+  var onTouch = function(e) {
+    win.removeEventListener("touchstart", onTouch, true);
+    win.removeEventListener("touchend", onTouch, true);
+    if (e.type === "touchend") {
+      refocusing = true;
+      input.blur();
+      input.focus();
+      input.select();
+      refocusing = false;
+    }
+  };
+
+  input.addEventListener("keydown", function(e) {
+    e.stopPropagation();
+    if (e.isComposing || e.keyCode === 229) return; // Return/Escape belong to the IME
+    if (e.key === "Enter" || e.key === "Tab" || e.key === "Escape") {
+      e.preventDefault();
+      entry.finish(true, e.key !== "Escape");
+    }
+  });
+  input.addEventListener("keyup", function(e) { e.stopPropagation(); });
+  input.addEventListener("keypress", function(e) { e.stopPropagation(); });
+  input.addEventListener("beforeinput", function(e) {
+    // Same characters as the native text entries, plus the locale decimal comma
+    if (numeric && e.data && !e.isComposing && !(numeric === 2 ? /^[0-9.,+-]*$/ : /^[0-9+-]*$/).test(e.data)) e.preventDefault();
+  });
+  input.addEventListener("blur", function() {
+    if (!refocusing) entry.finish(true, true);
+  });
+
+  (canvas.parentNode || doc.body).appendChild(input);
+  Module.iplugTextEntry = entry;
+  entry.layout();
+
+  win.addEventListener("pointerdown", onPointerDown, true);
+  win.addEventListener("touchstart", onTouch, true);
+  win.addEventListener("touchend", onTouch, true);
+  win.addEventListener("resize", entry.layout);
+
+  input.focus({ preventScroll: true });
+  input.select();
+});
+
+EM_JS(void, iplug_text_entry_layout_js, (void* pGraphics, double scale), {
+  var entry = Module.iplugTextEntry;
+  if (entry && entry.pGraphics === pGraphics) {
+    entry.scale = scale;
+    entry.layout();
+  }
+});
+
+EM_JS(void, iplug_text_entry_close_js, (void* pGraphics), {
+  var entry = Module.iplugTextEntry;
+  if (entry && entry.pGraphics === pGraphics) {
+    entry.finish(false, false);
+  }
+});
+
+// Whether the focus is in an iPlug text entry, of this or another plug-in on the page
+EM_JS(int, iplug_text_entry_has_focus_js, (), {
+  var active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active && active.classList.contains("iplug-text-entry") ? 1 : 0;
+});
+
+// Make a font loaded by IGraphics available to the DOM. Returns false if the browser rejects it.
+EM_JS(int, iplug_add_font_face_js, (const char* family, const uint8_t* pData, int size), {
+  try {
+    var face = new FontFace(UTF8ToString(family), HEAPU8.slice(pData, pData + size));
+    document.fonts.add(face);
+    face.load().catch(function() {});
+    return 1;
+  } catch (e) {
+    return 0;
+  }
+});
+
 EM_JS(void, iplug_popup_menu_close_js, (void* pGraphics), {
   var menu = document.getElementById('__iplug_popup_menu');
   if (!menu || menu._iplugPGraphics !== pGraphics) {
@@ -598,20 +795,20 @@ IFontDataPtr IGraphicsWeb::FileFont::GetFontData()
 class IGraphicsWeb::MemoryFont : public Font
 {
 public:
-  MemoryFont(const char* fontName, const char* fontStyle, const void* pData, int dataSize)
+  MemoryFont(const char* fontName, const char* fontStyle, const std::shared_ptr<WDL_TypedBuf<uint8_t>>& data)
   : Font(fontName, fontStyle)
+  , mData(data)
   {
     mSystem = false;
-    mData.Set((const uint8_t*)pData, dataSize);
   }
 
   IFontDataPtr GetFontData() override
   {
-    return IFontDataPtr(new IFontData(mData.Get(), mData.GetSize(), 0));
+    return IFontDataPtr(new IFontData(mData->Get(), mData->GetSize(), 0));
   }
 
 private:
-  WDL_TypedBuf<uint8_t> mData;
+  std::shared_ptr<WDL_TypedBuf<uint8_t>> mData;
 };
 
 #pragma mark - Utilities and Callbacks
@@ -621,6 +818,23 @@ static EM_BOOL key_callback(int eventType, const EmscriptenKeyboardEvent* pEvent
   IGraphicsWeb* pGraphicsWeb = (IGraphicsWeb*) pUserData;
 
   int VK = DOMKeyToVirtualKey(pEvent->keyCode);
+
+  // This is called in the capture phase, before a platform text entry sees the key.
+  // The keyup of the key that closed the entry isn't for the plug-in either.
+  static int sTextEntryKey = kVK_NONE;
+
+  if (iplug_text_entry_has_focus_js())
+  {
+    sTextEntryKey = eventType == EMSCRIPTEN_EVENT_KEYDOWN ? VK : kVK_NONE;
+    return false;
+  }
+
+  const bool isTextEntryKeyUp = eventType == EMSCRIPTEN_EVENT_KEYUP && VK != kVK_NONE && VK == sTextEntryKey;
+  sTextEntryKey = kVK_NONE;
+
+  if (isTextEntryKeyUp)
+    return false;
+
   WDL_String keyUTF8;
 
   // filter utf8 for non ascii keys
@@ -846,33 +1060,6 @@ EM_BOOL touch_callback(int eventType, const EmscriptenTouchEvent* pEvent, void* 
   }
 }
 
-static EM_BOOL complete_text_entry(int eventType, const EmscriptenFocusEvent* focusEvent, void* pUserData)
-{
-  IGraphicsWeb* pGraphics = (IGraphicsWeb*) pUserData;
-  
-  val input = val::global("document").call<val>("getElementById", std::string("textEntry"));
-  std::string str = input["value"].as<std::string>();
-  val::global("document")["body"].call<void>("removeChild", input);
-  pGraphics->SetControlValueAfterTextEdit(str.c_str());
-  
-  return true;
-}
-
-static EM_BOOL text_entry_keydown(int eventType, const EmscriptenKeyboardEvent* pEvent, void* pUserData)
-{
-  IGraphicsWeb* pGraphicsWeb = (IGraphicsWeb*) pUserData;
-  
-  IKeyPress keyPress {pEvent->key, DOMKeyToVirtualKey(pEvent->keyCode),
-    static_cast<bool>(pEvent->shiftKey),
-    static_cast<bool>(pEvent->ctrlKey),
-    static_cast<bool>(pEvent->altKey)};
-  
-  if (keyPress.VK == kVK_RETURN || keyPress.VK ==  kVK_TAB)
-    return complete_text_entry(0, nullptr, pUserData);
-  
-  return false;
-}
-
 static EM_BOOL uievent_callback(int eventType, const EmscriptenUiEvent* pEvent, void* pUserData)
 {
   IGraphicsWeb* pGraphics = (IGraphicsWeb*) pUserData;
@@ -1095,6 +1282,8 @@ void IGraphicsWeb::RegisterCanvasEvents()
 
       canvas.addEventListener('mousedown', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 0, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
+        // Stop the press from taking the focus away from a text entry it opened
+        if (Module.iplugTextEntry) e.preventDefault();
       }, { signal: signal });
       canvas.addEventListener('mouseup', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 1, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
@@ -1185,6 +1374,7 @@ void IGraphicsWeb::UnregisterCanvasEvents()
 IGraphicsWeb::~IGraphicsWeb()
 {
   iplug_popup_menu_close_js(this);
+  iplug_text_entry_close_js(this);
   UnregisterCanvasEvents();
   UnregisterGraphicsInstance(this);
 }
@@ -1381,68 +1571,92 @@ bool IGraphicsWeb::CreatePlatformColorPicker(IColor& color, const char* str, ICo
 
 void IGraphicsWeb::CreatePlatformTextEntry(int paramIdx, const IText& text, const IRECT& bounds, int length, const char* str)
 {
-  val input = val::global("document").call<val>("createElement", std::string("input"));
-  const val rect = mCanvas.call<val>("getBoundingClientRect");
+  // The mouse up may go to the <input>
+  ReleaseMouseCapture();
 
-  auto setDim = [&input](const char *dimName, double pixels)
-  {
-    WDL_String dimstr;
-    dimstr.SetFormatted(32, "%fpx",  pixels);
-    input["style"].set(dimName, std::string(dimstr.Get()));
-  };
-  
-  auto setColor = [&input](const char *colorName, IColor color)
-  {
-    WDL_String str;
-    str.SetFormatted(64, "rgba(%d, %d, %d, %d)", color.R, color.G, color.B, color.A);
-    input["style"].set(colorName, std::string(str.Get()));
+  auto colorStr = [](const IColor& color) {
+    WDL_String cssStr;
+    cssStr.SetFormatted(64, "rgba(%d, %d, %d, %f)", color.R, color.G, color.B, color.A / 255.f);
+    return cssStr;
   };
 
-  input.set("id", std::string("textEntry"));
-  input["style"].set("position", val("fixed"));
-  setDim("left", rect["left"].as<double>() + bounds.L);
-  setDim("top", rect["top"].as<double>() + bounds.T);
-  setDim("width", bounds.W());
-  setDim("height", bounds.H());
-  
-  setColor("color", text.mTextEntryFGColor);
-  setColor("background-color", text.mTextEntryBGColor);
-  if (paramIdx > kNoParameter)
-  {
-    const IParam* pParam = GetDelegate()->GetParam(paramIdx);
+  const IParam* pParam = paramIdx > kNoParameter ? GetDelegate()->GetParam(paramIdx) : nullptr;
+  int numeric = 0; // 1 = integers, 2 = decimals
+  const char* inputMode = "text";
 
-    switch (pParam->Type())
+  if (pParam)
+  {
+    numeric = pParam->Type() == IParam::kTypeDouble ? 2 : 1;
+
+    // The numeric virtual keyboards on iOS have no minus key
+    const double displayMin = pParam->GetNegateDisplay() ? -pParam->GetMax() : pParam->GetMin();
+    if (displayMin >= 0.)
+      inputMode = numeric == 2 ? "decimal" : "numeric";
+  }
+  else if (length == DEFAULT_TEXT_ENTRY_LEN)
+  {
+    length = 0; // the default is meant for parameter values, don't limit free text unless asked to
+  }
+
+  const char* align = text.mAlign == EAlign::Near ? "left" : text.mAlign == EAlign::Far ? "right" : "center";
+  const int valign = text.mVAlign == EVAlign::Top ? 0 : text.mVAlign == EVAlign::Bottom ? 2 : 1;
+  const WebFont& font = GetWebFont(text.mFont);
+
+  iplug_text_entry_show_js(this, mCanvas.as_handle(), str ? str : "", pParam ? pParam->GetName() : "Text", font.mFamily.c_str(),
+                           text.mSize * font.mEMRatio, bounds.L, bounds.T, bounds.W(), bounds.H(), GetDrawScale(), align, valign,
+                           colorStr(text.mTextEntryFGColor).Get(), colorStr(text.mTextEntryBGColor).Get(), length, numeric, inputMode);
+}
+
+void IGraphicsWeb::OnTextEntryFinished(const char* str, bool commit)
+{
+  if (commit)
+    SetControlValueAfterTextEdit(str);
+  else
+    ClearInTextEntryControl();
+
+  SetAllControlsDirty();
+}
+
+void IGraphicsWeb::ForceEndUserEdit()
+{
+  iplug_text_entry_close_js(this);
+
+  if (IsInPlatformTextEntry())
+    OnTextEntryFinished("", false);
+}
+
+const IGraphicsWeb::WebFont& IGraphicsWeb::GetWebFont(const char* fontID)
+{
+  static const WebFont sFallback;
+  auto itr = mWebFonts.find(fontID);
+
+  if (itr == mWebFonts.end())
+    return sFallback;
+
+  WebFont& font = itr->second;
+
+  // Only hand the font to the browser once a text entry needs it
+  if (font.mFont)
+  {
+    IFontDataPtr data = font.mFont->GetFontData();
+
+    if (data && data->IsValid())
     {
-      case IParam::kTypeEnum:
-      case IParam::kTypeInt:
-      case IParam::kTypeBool:
-        input.set("type", val("number")); // TODO
-        break;
-      case IParam::kTypeDouble:
-        input.set("type", val("number"));
-        break;
-      default:
-        break;
+      // Random, as document.fonts is shared with any other plug-ins on the page
+      static const std::string sPrefix = "iplug-font-" + std::to_string(static_cast<int>(emscripten_random() * 1.0e9f)) + "-";
+      static int sFontCount = 0;
+      const std::string family = sPrefix + std::to_string(sFontCount++);
+
+      if (iplug_add_font_face_js(family.c_str(), data->Get(), data->GetSize()))
+        font.mFamily = "\"" + family + "\", sans-serif";
+
+      font.mEMRatio = data->GetHeightEMRatio();
     }
-  }
-  else
-  {
-    input.set("type", val("text"));
+
+    font.mFont = nullptr;
   }
 
-  // Append to shadow root or document.body based on mode
-  if (mInShadowDOM)
-  {
-    mRootNode.call<void>("appendChild", input);
-  }
-  else
-  {
-    val::global("document")["body"].call<void>("appendChild", input);
-  }
-
-  input.call<void>("focus");
-  emscripten_set_focusout_callback("textEntry", this, 1, complete_text_entry);
-  emscripten_set_keydown_callback("textEntry", this, 1, text_entry_keydown);
+  return font;
 }
 
 namespace
@@ -1614,6 +1828,13 @@ void IGraphicsWeb::OnPopupMenuSelectedAsync(const char* path)
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE
+void iplug_text_entry_finished(void* pGraphics, const char* str, int commit)
+{
+  if (pGraphics)
+    static_cast<IGraphicsWeb*>(pGraphics)->OnTextEntryFinished(str, commit != 0);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE
 void iplug_popup_menu_selected(void* pGraphics, const char* path)
 {
   if (pGraphics)
@@ -1649,6 +1870,8 @@ void IGraphicsWeb::DrawResize()
     mCanvas.set("height", newBufH);
   }
 
+  iplug_text_entry_layout_js(this, GetDrawScale());
+
   IGRAPHICS_DRAW_CLASS::DrawResize();
 }
 
@@ -1676,6 +1899,8 @@ PlatformFontPtr IGraphicsWeb::LoadPlatformFont(const char* fontID, const char* f
   if (fontLocation == kNotFound)
     return nullptr;
 
+  mWebFonts[fontID].mFont = std::make_unique<FileFont>(fontID, "", fullPath.Get());
+
   return PlatformFontPtr(new FileFont(fontID, "", fullPath.Get()));
 }
 
@@ -1683,12 +1908,18 @@ PlatformFontPtr IGraphicsWeb::LoadPlatformFont(const char* fontID, const char* f
 {
   const char* styles[] = { "normal", "bold", "italic" };
   
+  mWebFonts[fontID].mFamily = std::string("\"") + fontName + "\", sans-serif";
+
   return PlatformFontPtr(new Font(fontName, styles[static_cast<int>(style)]));
 }
 
 PlatformFontPtr IGraphicsWeb::LoadPlatformFont(const char* fontID, void* pData, int dataSize)
 {
-  return PlatformFontPtr(new MemoryFont(fontID, "", pData, dataSize));
+  auto data = std::make_shared<WDL_TypedBuf<uint8_t>>();
+  data->Set(static_cast<const uint8_t*>(pData), dataSize);
+  mWebFonts[fontID].mFont = std::make_unique<MemoryFont>(fontID, "", data);
+
+  return PlatformFontPtr(new MemoryFont(fontID, "", data));
 }
 
 // Shadow DOM event callback implementations (called from JavaScript)

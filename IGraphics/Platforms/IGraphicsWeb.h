@@ -15,6 +15,8 @@
 #include <emscripten/bind.h>
 #include <emscripten/html5.h>
 
+#include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <string>
@@ -69,7 +71,7 @@ public:
   ECursor SetMouseCursor(ECursor cursorType) override;
   void GetMouseLocation(float& x, float&y) const override;
 
-  void ForceEndUserEdit() override {} // TODO:
+  void ForceEndUserEdit() override;
   void* OpenWindow(void* pParent) override;
   void CloseWindow() override {} // TODO:
   void* GetWindow() override { return nullptr; } // TODO:
@@ -92,6 +94,9 @@ public:
 
   // Called from the browser popover callback when the menu is selected or dismissed.
   void OnPopupMenuSelectedAsync(const char* path);
+
+  // Called when the platform text entry closes. The string is ignored unless commit is true.
+  void OnTextEntryFinished(const char* str, bool commit);
   
 protected:
   IPopupMenu* CreatePlatformPopupMenu(IPopupMenu& menu, const IRECT bounds, bool& isAsync) override;
@@ -99,6 +104,16 @@ protected:
   void CreatePlatformTextEntry(int paramIdx, const IText& text, const IRECT& bounds, int length, const char* str) override;
     
 private:
+  /** A font loaded by IGraphics, as used by the platform text entry */
+  struct WebFont
+  {
+    PlatformFontPtr mFont;              // Set until the font data has been handed to the browser
+    std::string mFamily = "sans-serif"; // CSS font-family
+    double mEMRatio = 0.85;             // IText sizes are line heights, CSS font sizes are EMs
+  };
+
+  const WebFont& GetWebFont(const char* fontID);
+
   void RegisterCanvasEvents();
   void UnregisterCanvasEvents();
 
@@ -113,6 +128,7 @@ private:
   val mRootNode = val::undefined();       // Document or ShadowRoot containing the canvas
   bool mInShadowDOM = false;              // True if canvas is inside a Shadow DOM
   std::string mCanvasSelector;            // Unique CSS selector for this instance's canvas
+  std::unordered_map<std::string, WebFont> mWebFonts; // Keyed by font ID
   IPopupMenu* mCurrentPopupMenu = nullptr; // Current async platform popup menu
 };
 
