@@ -1717,7 +1717,7 @@ int IGraphics::GetMouseControlIdx(float x, float y, bool mouseOver)
         }
 #if !defined(NDEBUG) || defined(IPLUG_LIVE_EDIT)
       }
-      else if (pControl->GetRECT().Contains(x, y) && pControl->GetParent() == nullptr)
+      else if (!pControl->IsHidden() && pControl->GetRECT().Contains(x, y) && pControl->GetParent() == nullptr)
       {
         return c;
       }
