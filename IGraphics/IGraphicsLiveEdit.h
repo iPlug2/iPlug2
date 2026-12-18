@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,9 +41,15 @@ public:
   IGraphicsLiveEdit(bool mouseOversEnabled)
   : IControl(IRECT())
   , mMouseOversEnabled(mouseOversEnabled)
-  , mGridSize(10)
   {
     mTargetRECT = mRECT;
+    for (auto* pMenu : {&mRightClickOutsideControlMenu, &mRightClickOnControlMenu})
+    {
+      pMenu->AddSeparator();
+      pMenu->AddItem("Snap to Grid");
+      pMenu->AddItem("Snap to Control Edges");
+      pMenu->AddItem("Snap to Control Centers");
+    }
   }
   
   ~IGraphicsLiveEdit()
@@ -80,7 +87,7 @@ public:
       else if (mod.R)
       {
         mClickedOnControl = c;
-        GetUI()->CreatePopupMenu(*this, mRightClickOnControlMenu, x, y);
+        ShowEditMenu(mRightClickOnControlMenu, x, y);
       }
       else
       {
@@ -94,7 +101,7 @@ public:
     }
     else if (mod.R)
     {
-      GetUI()->CreatePopupMenu(*this, mRightClickOutsideControlMenu, x, y);
+      ShowEditMenu(mRightClickOutsideControlMenu, x, y);
     }
     else
     {
@@ -141,6 +148,8 @@ public:
       mClickedOnControl = -1;
 
     mMouseClickedOnResizeHandle = false;
+    mGuideX.reset();
+    mGuideY.reset();
     GetUI()->SetAllControlsDirty();
 
     EmitSelectionChanged();
@@ -181,24 +190,17 @@ public:
     {
       IControl* pControl = GetUI()->GetControl(mClickedOnControl);
       
-      if (mMouseClickedOnResizeHandle)
-      {
-        IRECT r = pControl->GetRECT();
-        r.R = SnapToGrid(mMouseDownRECT.R + (x - mouseDownX));
-        r.B = SnapToGrid(mMouseDownRECT.B + (y - mouseDownY));
-        
-        if (r.R < mMouseDownRECT.L +mGridSize) r.R = mMouseDownRECT.L+mGridSize;
-        if (r.B < mMouseDownRECT.T +mGridSize) r.B = mMouseDownRECT.T+mGridSize;
-          
-        GetUI()->SetControlSize(pControl, r.W(), r.H());
-      }
+      const auto& r = mMouseDownRECT;
+      const bool resize = mMouseClickedOnResizeHandle;
+      const float rawX = (resize ? r.R : r.L) + (x - mouseDownX);
+      const float rawY = (resize ? r.B : r.T) + (y - mouseDownY);
+      const float snappedX = SnapAxis(rawX, true, mGuideX);
+      const float snappedY = SnapAxis(rawY, false, mGuideY);
+
+      if (resize)
+        GetUI()->SetControlSize(pControl, snappedX - r.L, snappedY - r.T);
       else
-      {
-        const float x1 = SnapToGrid(mMouseDownRECT.L + (x - mouseDownX));
-        const float y1 = SnapToGrid(mMouseDownRECT.T + (y - mouseDownY));
-          
-        GetUI()->SetControlPosition(pControl, x1, y1);
-      }
+        GetUI()->SetControlPosition(pControl, snappedX, snappedY);
     }
     else
     {
@@ -262,7 +264,14 @@ public:
       return;
     }
 
-    if (pSelectedMenu && pSelectedMenu == &mRightClickOutsideControlMenu)
+    switch (pSelectedMenu->GetChosenItemIdx())
+    {
+      case kSnapGrid: mSnapGrid = !mSnapGrid; break;
+      case kSnapEdges: mSnapEdges = !mSnapEdges; break;
+      case kSnapCenters: mSnapCenters = !mSnapCenters; break;
+    }
+
+    if (pSelectedMenu == &mRightClickOutsideControlMenu)
     {
       auto idx = pSelectedMenu->GetChosenItemIdx();
       float x, y;
@@ -282,7 +291,7 @@ public:
       }
     }
 
-    if (pSelectedMenu && pSelectedMenu == &mRightClickOnControlMenu)
+    if (pSelectedMenu == &mRightClickOnControlMenu)
     {
       auto idx = pSelectedMenu->GetChosenItemIdx();
 
@@ -311,7 +320,8 @@ public:
   void Draw(IGraphics& g) override
   {
     IBlend b {EBlend::Add, 0.25f};
-    g.DrawGrid(mGridColor, g.GetBounds(), mGridSize, mGridSize, &b);
+    if (mSnapGrid)
+      g.DrawGrid(mGridColor, g.GetBounds(), mGridSize, mGridSize, &b);
     
     for (int i = 1; i < g.NControls(); i++)
     {
@@ -338,6 +348,11 @@ public:
       g.DrawDottedRect(COLOR_WHITE, mSelectedControls.Get(i)->GetRECT());
     }
     
+    if (mGuideX)
+      g.DrawVerticalLine(COLOR_YELLOW, *mGuideX, mRECT.T, mRECT.B);
+    if (mGuideY)
+      g.DrawHorizontalLine(COLOR_YELLOW, *mGuideY, mRECT.L, mRECT.R);
+
     if (!mDragRegion.Empty())
     {
       g.DrawDottedRect(COLOR_RED, mDragRegion);
@@ -468,6 +483,70 @@ public:
   }
 
 private:
+  // Both menus start with a control action and a separator.
+  enum { kSnapGrid = 2, kSnapEdges, kSnapCenters };
+
+  void ShowEditMenu(IPopupMenu& menu, float x, float y)
+  {
+    menu.CheckItem(kSnapGrid, mSnapGrid);
+    menu.CheckItem(kSnapEdges, mSnapEdges);
+    menu.CheckItem(kSnapCenters, mSnapCenters);
+    GetUI()->CreatePopupMenu(*this, menu, x, y);
+  }
+
+  // Compare unsnapped coordinates so grid rounding never masks an off-grid match.
+  float SnapAxis(float raw, bool horizontal, std::optional<float>& guide)
+  {
+    guide.reset();
+    const auto& r = mMouseDownRECT;
+    const bool resize = mMouseClickedOnResizeHandle;
+    const float minimum = resize ? (horizontal ? r.L : r.T) + RESIZE_HANDLE_SIZE : 0.f;
+    const float size = horizontal ? r.W() : r.H();
+    float result = mSnapGrid ? SnapToGrid(raw) : raw;
+    float bestDistance = 4.f;
+
+    auto consider = [&](float target, float offset) {
+      const float candidate = target - offset;
+      const float distance = std::fabs(candidate - raw);
+      if (candidate >= minimum && distance <= bestDistance && (!guide || distance < bestDistance))
+      {
+        guide = target;
+        result = candidate;
+        bestDistance = distance;
+      }
+    };
+
+    if (mSnapEdges || mSnapCenters)
+    {
+      for (int i = 1; i < GetUI()->NControls(); ++i)
+      {
+        auto* pOther = GetUI()->GetControl(i);
+        if (i == mClickedOnControl || pOther->IsHidden() || pOther->GetParent())
+          continue;
+
+        const auto& bounds = pOther->GetRECT();
+        if (mSnapEdges)
+        {
+          for (float edge : {horizontal ? bounds.L : bounds.T, horizontal ? bounds.R : bounds.B})
+          {
+            consider(edge, 0.f);
+            if (!resize)
+              consider(edge, size);
+          }
+        }
+        if (mSnapCenters)
+          consider(horizontal ? bounds.MW() : bounds.MH(), resize ? 0.f : size * 0.5f);
+      }
+    }
+
+    return result < minimum ? minimum : result;
+  }
+
+  bool mSnapGrid = true;
+  bool mSnapEdges = true;
+  bool mSnapCenters = true;
+  std::optional<float> mGuideX, mGuideY;
+
   IPopupMenu mRightClickOutsideControlMenu {"Outside Control", {"Add Place Holder"}};
   IPopupMenu mRightClickOnControlMenu{ "On Control", {"Delete Control"} };
 
