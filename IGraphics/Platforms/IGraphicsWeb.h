@@ -108,6 +108,7 @@ private:
   void CachePlatformFont(const char* fontID, const PlatformFontPtr& font) override {}
 
   WDL_String mClipboardText;
+  val mPointer = val::undefined();        // Per-canvas pointer lock and capture handlers
   val mCanvas = val::undefined();         // Canvas element reference
   val mRootNode = val::undefined();       // Document or ShadowRoot containing the canvas
   bool mInShadowDOM = false;              // True if canvas is inside a Shadow DOM
