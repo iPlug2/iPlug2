@@ -755,8 +755,9 @@ static GTK3* LoadGTK3()
   if (dlsym(RTLD_DEFAULT, "gtk_progress_get_type"))
     return nullptr;
 
-  // RTLD_LOCAL keeps GTK's symbols out of the host's global namespace; all
-  // GTK calls go through the explicit function-pointer table below.
+  // RTLD_LOCAL keeps GTK's symbols out of the host's global namespace (unless SWELL
+  // loads GTK for us below, which uses RTLD_GLOBAL); all GTK calls go through the
+  // explicit function-pointer table below.
   gtk.handle = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_LOCAL);
   if (!gtk.handle)
     return nullptr;
@@ -829,6 +830,24 @@ static GTK3* LoadGTK3()
   // and menus don't get focus/grabs. No effect if a host already initialised GTK.
   if (auto setAllowedBackends = reinterpret_cast<void (*)(const char*)>(dlsym(gtk.handle, "gdk_set_allowed_backends")))
     setAllowedBackends("x11");
+
+  // In a SWELL host such as REAPER, gtk_init_check() would replace the GDK event handler that
+  // SWELL routes the host's windows through, leaving them without input or repaints. Let SWELL
+  // initialise GTK instead: it keeps its handler and passes events on to GTK.
+  // Older SWELL (before REAPER 7.82) can't, so go without GTK rather than hang.
+  using fn_swell_get_func = void* (*)(const char*);
+  using fn_swell_extended_api = void* (*)(const char*, void*);
+  auto getFunc = reinterpret_cast<fn_swell_get_func>(dlsym(RTLD_DEFAULT, "SWELLAPI_GetFunc"));
+  if (getFunc && getFunc(nullptr) == (void*)0x100)
+  {
+    auto extendedAPI = reinterpret_cast<fn_swell_extended_api>(getFunc("SWELL_ExtendedAPI"));
+    if (!extendedAPI || !extendedAPI("LOAD_GTK", nullptr))
+    {
+      dlclose(gtk.handle);
+      gtk.handle = nullptr;
+      return nullptr;
+    }
+  }
 
   if (!gtk.init_check(nullptr, nullptr))
   {
