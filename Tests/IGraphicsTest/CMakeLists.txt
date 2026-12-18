@@ -49,3 +49,9 @@ iplug_add_plugin(${PROJECT_NAME}
 if(APPLE)
   target_include_directories(_${PROJECT_NAME}-base INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders)
 endif()
+
+if(WIN32 AND IGRAPHICS_BACKEND STREQUAL "D2D")
+  add_executable(IGraphicsD2DTest EXCLUDE_FROM_ALL IGraphicsD2DTest.cpp)
+  target_link_libraries(IGraphicsD2DTest PRIVATE iPlug2::IGraphics::D2D)
+  target_compile_features(IGraphicsD2DTest PRIVATE cxx_std_17)
+endif()

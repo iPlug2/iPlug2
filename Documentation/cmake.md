@@ -275,7 +275,7 @@ iPlug2 provides `${IGRAPHICS_LIB}` which is set based on cache variables, allowi
 
 | Variable | Options | Default |
 |----------|---------|---------|
-| `IGRAPHICS_BACKEND` | `NANOVG`, `SKIA` | `NANOVG` |
+| `IGRAPHICS_BACKEND` | `NANOVG`, `SKIA`, `D2D` (Windows) | `NANOVG` |
 | `IGRAPHICS_RENDERER` | `GL2`, `GL3`, `METAL`, `CPU` | `GL2` (Windows), `METAL` (macOS/iOS) |
 
 ### Configure at Build Time
@@ -283,6 +283,9 @@ iPlug2 provides `${IGRAPHICS_LIB}` which is set based on cache variables, allowi
 ```bash
 # Default: NanoVG with GL2 (Windows) or Metal (macOS)
 cmake -G Ninja ..
+
+# Direct2D with DirectWrite and WIC (Windows)
+cmake -G Ninja -DIGRAPHICS_BACKEND=D2D ..
 
 # Skia with OpenGL 3
 cmake -G Ninja -DIGRAPHICS_BACKEND=SKIA -DIGRAPHICS_RENDERER=GL3 ..
@@ -299,10 +302,33 @@ iPlug2::IGraphics::NanoVG        # GL2 (default)
 iPlug2::IGraphics::NanoVG::GL3   # OpenGL 3
 iPlug2::IGraphics::NanoVG::Metal # Metal (macOS/iOS)
 
+# Direct2D (Windows SDK)
+iPlug2::IGraphics::D2D
+
 # Skia (feature-rich, requires downloading dependencies)
 iPlug2::IGraphics::Skia::GL3     # OpenGL 3
 iPlug2::IGraphics::Skia::Metal   # Metal (macOS/iOS)
 iPlug2::IGraphics::Skia::CPU     # Software rendering
+```
+
+### Direct2D on Windows
+
+Select `-DIGRAPHICS_BACKEND=D2D` with CMake. Direct2D ignores `IGRAPHICS_RENDERER`.
+For existing Visual Studio projects, replace `IGRAPHICS_NANOVG;IGRAPHICS_GL2` in
+`EXTRA_ALL_DEFS` in the project's `-win.props` file with `IGRAPHICS_D2D`.
+`IGraphicsWin.cpp` includes the backend implementation.
+
+Use a Windows 10 SDK and Windows 10 version 1703 or later for DirectWrite's
+in-memory font loader. Rendering uses Direct3D 11 hardware with WARP fallback.
+`GetDrawContext()` returns a borrowed `ID2D1DeviceContext*` during drawing.
+Linear and radial gradients are supported. Sweep gradients use the first color stop.
+
+To run the offscreen rendering test from the repository root with Visual Studio:
+
+```powershell
+cmake -S Tests/IGraphicsTest -B build/d2d-test -DIGRAPHICS_BACKEND=D2D
+cmake --build build/d2d-test --config Release --target IGraphicsD2DTest
+./build/d2d-test/Release/IGraphicsD2DTest.exe
 ```
 
 ## Project Structure
