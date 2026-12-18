@@ -887,6 +887,7 @@ static EM_BOOL outside_mouse_callback(int eventType, const EmscriptenMouseEvent*
       list[0].ms.L = pEvent->button == 0;
       list[0].ms.R = pEvent->button == 2;
       pGraphics->OnMouseUp(list);
+      pGraphics->HideMouseCursor(false, false);
       emscripten_set_mousemove_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, pGraphics, 1, nullptr);
       emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, pGraphics, 1, nullptr);
       break;
@@ -951,6 +952,7 @@ static EM_BOOL mouse_callback(int eventType, const EmscriptenMouseEvent* pEvent,
       list[0].ms.L = pEvent->button == 0;
       list[0].ms.R = pEvent->button == 2;
       pGraphics->OnMouseUp(list);
+      pGraphics->HideMouseCursor(false, false);
       break;
     }
     case EMSCRIPTEN_EVENT_MOUSEMOVE:
@@ -1172,11 +1174,97 @@ IGraphicsWeb::IGraphicsWeb(IGEditorDelegate& dlg, int w, int h, int fps, float s
   RegisterCanvasEvents();
 }
 
+// Use the element itself: document selectors cannot reach a shadow tree.
+EM_JS(EM_VAL, iplug_register_pointer, (EM_VAL element, void* pGraphics), {
+  const canvas = Emval.toValue(element);
+  const doc = canvas.ownerDocument;
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  let pointer = null;
+  let requested = false;
+  let pending = false;
+  let locked = false;
+  const ownsLock = () => canvas.getRootNode().pointerLockElement === canvas;
+
+  canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch')
+      pointer = e.pointerId;
+  }, options);
+
+  function end() {
+    const requestedLock = requested;
+    requested = false;
+    locked = false;
+    if (requestedLock && ownsLock())
+      doc.exitPointerLock();
+    if (pointer !== null && canvas.hasPointerCapture && canvas.hasPointerCapture(pointer))
+      canvas.releasePointerCapture(pointer);
+    pointer = null;
+  }
+
+  function cancel() {
+    if (requested)
+      Module._iGraphicsCancelDrag(pGraphics);
+    pointer = null;
+  }
+
+  function lockChanged() {
+    if (pending && ownsLock()) {
+      pending = false;
+      // A quick click may have ended before the asynchronous grant.
+      if (!requested)
+        doc.exitPointerLock();
+      else
+        locked = true;
+    } else if (locked && !ownsLock()) {
+      cancel();
+    }
+  }
+
+  doc.addEventListener('pointerlockchange', lockChanged, options);
+  doc.addEventListener('pointerlockerror', () => { pending = false; }, options);
+  doc.defaultView.addEventListener('blur', cancel, options);
+  canvas.addEventListener('pointercancel', e => {
+    if (e.pointerId === pointer) cancel();
+  }, options);
+  canvas.addEventListener('pointerup', e => {
+    if (e.pointerId === pointer) pointer = null;
+  }, options);
+
+  function begin() {
+    // Touch and synthetic control gestures have no mouse pointer to lock.
+    if (pointer === null) return;
+    requested = true;
+    // Capture while the request is pending. A successful lock implicitly
+    // releases capture. Denied or unsupported requests keep it until up.
+    if (canvas.setPointerCapture) {
+      try { canvas.setPointerCapture(pointer); } catch (e) {}
+    }
+    if (canvas.requestPointerLock && !pending) {
+      pending = true;
+      try {
+        const result = canvas.requestPointerLock();
+        if (result)
+          result.then(lockChanged, () => { pending = false; });
+      } catch (e) { pending = false; }
+    }
+  }
+
+  return Emval.toHandle({
+    'begin': begin,
+    'end': end,
+    'signal': controller.signal,
+    'dispose': () => { controller.abort(); end(); }
+  });
+});
+
 void IGraphicsWeb::RegisterCanvasEvents()
 {
 #ifdef IPLUG_WEBMCP
   mCanvas.set("_iplugGraphics", val(reinterpret_cast<uintptr_t>(this)));
 #endif
+
+  mPointer = val::take_ownership(iplug_register_pointer(mCanvas.as_handle(), this));
 
   // Window-level events always work
   emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, this, 1, key_callback);
@@ -1189,30 +1277,30 @@ void IGraphicsWeb::RegisterCanvasEvents()
     // Set up events via JavaScript on the canvas element directly
     EM_ASM({
       var pGraphics = $0;
-      var canvas = Module.canvas;
-      if (!canvas) return;
+      var canvas = Emval.toValue($1);
+      var signal = Emval.toValue($2).signal;
 
       canvas.addEventListener('mousedown', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 0, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
         // Stop the press from taking the focus away from a text entry it opened
         if (Module.iplugTextEntry) e.preventDefault();
-      });
+      }, { signal: signal });
       canvas.addEventListener('mouseup', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 1, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
-      });
+      }, { signal: signal });
       canvas.addEventListener('mousemove', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 2, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
-      });
+      }, { signal: signal });
       canvas.addEventListener('mouseenter', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 3, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
-      });
+      }, { signal: signal });
       canvas.addEventListener('mouseleave', function(e) {
         Module._iGraphicsMouseCallback(pGraphics, 4, e.offsetX, e.offsetY, e.movementX, e.movementY, e.buttons, e.button, e.shiftKey, e.ctrlKey, e.altKey);
-      });
+      }, { signal: signal });
       canvas.addEventListener('wheel', function(e) {
         Module._iGraphicsWheelCallback(pGraphics, e.offsetX, e.offsetY, e.deltaY, e.shiftKey, e.ctrlKey, e.altKey);
         e.preventDefault();
-      }, { passive: false });
+      }, { passive: false, signal: signal });
 
       // Touch events. preventDefault() stops the browser scrolling/zooming and
       // suppresses the compatibility mouse events it would otherwise synthesize
@@ -1236,11 +1324,11 @@ void IGraphicsWeb::RegisterCanvasEvents()
         }
         if (e.cancelable) e.preventDefault();
       };
-      canvas.addEventListener('touchstart', function(e) { sendTouches(0, e); }, { passive: false });
-      canvas.addEventListener('touchend', function(e) { sendTouches(1, e); }, { passive: false });
-      canvas.addEventListener('touchmove', function(e) { sendTouches(2, e); }, { passive: false });
-      canvas.addEventListener('touchcancel', function(e) { sendTouches(3, e); }, { passive: false });
-    }, this);
+      canvas.addEventListener('touchstart', function(e) { sendTouches(0, e); }, { passive: false, signal: signal });
+      canvas.addEventListener('touchend', function(e) { sendTouches(1, e); }, { passive: false, signal: signal });
+      canvas.addEventListener('touchmove', function(e) { sendTouches(2, e); }, { passive: false, signal: signal });
+      canvas.addEventListener('touchcancel', function(e) { sendTouches(3, e); }, { passive: false, signal: signal });
+    }, this, mCanvas.as_handle(), mPointer.as_handle());
   }
   else
   {
@@ -1261,6 +1349,8 @@ void IGraphicsWeb::RegisterCanvasEvents()
 
 void IGraphicsWeb::UnregisterCanvasEvents()
 {
+  HideMouseCursor(false, false);
+  mPointer.call<void>("dispose");
 #ifdef IPLUG_WEBMCP
   if (!mCanvas.isUndefined() && !mCanvas.isNull())
     mCanvas.delete_("_iplugGraphics");
@@ -1329,33 +1419,22 @@ void* IGraphicsWeb::OpenWindow(void* pHandle)
 
 void IGraphicsWeb::HideMouseCursor(bool hide, bool lock)
 {
-  if (mCursorHidden == hide)
+  if (hide == mCursorHidden && (!hide || lock == mCursorLock))
     return;
 
+  if (mCursorLock)
+    mPointer.call<void>("end");
+
+  mCursorHidden = hide;
+  mCursorLock = hide && lock;
   if (hide)
   {
-#ifdef IGRAPHICS_WEB_POINTERLOCK
+    mCanvas["style"].set("cursor", "none");
     if (lock)
-      emscripten_request_pointerlock(mCanvasSelector.c_str(), EM_FALSE);
-    else
-#endif
-      mCanvas["style"].set("cursor", "none");
-
-    mCursorHidden = true;
-    mCursorLock = lock;
+      mPointer.call<void>("begin");
   }
   else
-  {
-#ifdef IGRAPHICS_WEB_POINTERLOCK
-    if (mCursorLock)
-      emscripten_exit_pointerlock();
-    else
-#endif
     OnSetCursor();
-
-    mCursorHidden = false;
-    mCursorLock = false;
-  }
 }
 
 ECursor IGraphicsWeb::SetMouseCursor(ECursor cursorType)
@@ -1380,7 +1459,8 @@ ECursor IGraphicsWeb::SetMouseCursor(ECursor cursorType)
     case ECursor::HELP:             cursor = "help";            break;
   }
 
-  mCanvas["style"].set("cursor", cursor);
+  if (!mCursorHidden)
+    mCanvas["style"].set("cursor", cursor);
   return IGraphics::SetMouseCursor(cursorType);
 }
 
@@ -1845,6 +1925,20 @@ PlatformFontPtr IGraphicsWeb::LoadPlatformFont(const char* fontID, void* pData, 
 // Shadow DOM event callback implementations (called from JavaScript)
 extern "C" {
 
+// Finish the control and host parameter gesture if Escape or focus loss
+// prevents the normal mouse-up from reaching the canvas.
+EMSCRIPTEN_KEEPALIVE
+void iGraphicsCancelDrag(void* pGraphics)
+{
+  auto* pG = static_cast<IGraphicsWeb*>(pGraphics);
+  IMouseInfo info;
+  info.x = pG->mPrevX;
+  info.y = pG->mPrevY;
+  info.ms.L = true;
+  pG->OnMouseUp({info});
+  pG->HideMouseCursor(false, false);
+}
+
 EMSCRIPTEN_KEEPALIVE
 void iGraphicsMouseCallback(void* pGraphics, int eventType, double x, double y, double dx, double dy, int buttons, int button, int shift, int ctrl, int alt)
 {
@@ -1868,6 +1962,7 @@ void iGraphicsMouseCallback(void* pGraphics, int eventType, double x, double y, 
       list[0].ms.L = button == 0;
       list[0].ms.R = button == 2;
       pG->OnMouseUp(list);
+      pG->HideMouseCursor(false, false);
       break;
     case 2: // mousemove
       if (buttons == 0)
