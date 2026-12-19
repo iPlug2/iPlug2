@@ -25,17 +25,21 @@ endif()
 # iOS platform option: OS (device), SIMULATOR, or VISIONOS
 # Auto-detect from CMAKE_SYSTEM_NAME for visionOS (CMake 3.28+)
 if(NOT DEFINED IPLUG2_IOS_PLATFORM)
+  string(TOLOWER "${CMAKE_OSX_SYSROOT}" _iplug_ios_sysroot)
   if(VISIONOS)
-    # Detect simulator vs device from CMAKE_OSX_SYSROOT if set
-    if(CMAKE_OSX_SYSROOT MATCHES "simulator")
+    if(_iplug_ios_sysroot MATCHES "simulator")
       set(IPLUG2_IOS_PLATFORM "VISIONOS_SIMULATOR" CACHE STRING "iOS platform")
     else()
       set(IPLUG2_IOS_PLATFORM "VISIONOS" CACHE STRING "iOS platform")
     endif()
+  elseif(_iplug_ios_sysroot MATCHES "iphonesimulator")
+    set(IPLUG2_IOS_PLATFORM "SIMULATOR" CACHE STRING "iOS platform")
   else()
     set(IPLUG2_IOS_PLATFORM "OS" CACHE STRING "iOS platform to build for (OS, SIMULATOR, VISIONOS, VISIONOS_SIMULATOR)")
   endif()
 endif()
+
+unset(_iplug_ios_sysroot)
 
 # Configure SDK based on platform
 # Note: FORCE is required because CMake's iOS toolchain sets CMAKE_OSX_SYSROOT before our code runs
@@ -52,6 +56,35 @@ else()
   # Default to device SDK
   set(CMAKE_OSX_SYSROOT "iphoneos" CACHE STRING "iOS SDK" FORCE)
   set(IPLUG2_IOS_SDK "iphoneos")
+endif()
+
+# Other generators pass CMAKE_OSX_SYSROOT straight to the compiler, which needs a path rather than an SDK name.
+# CMake resolves the name during project(), but the cache writes above discard that result.
+if(NOT XCODE)
+  execute_process(
+    COMMAND xcrun --sdk ${IPLUG2_IOS_SDK} --show-sdk-path
+    OUTPUT_VARIABLE _iplug_ios_sdk_path
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+  if(NOT IS_DIRECTORY "${_iplug_ios_sdk_path}")
+    message(FATAL_ERROR "iPlug2 iOS: could not find the ${IPLUG2_IOS_SDK} SDK with xcrun")
+  endif()
+  set(CMAKE_OSX_SYSROOT "${_iplug_ios_sdk_path}")
+  unset(_iplug_ios_sdk_path)
+
+  # project() chose the deployment target flag from the SDK it was given, which differs from ours when
+  # only IPLUG2_IOS_PLATFORM is set. The flag decides whether the objects are for the device or the simulator.
+  if(NOT IPLUG2_IOS_PLATFORM MATCHES "VISIONOS")
+    foreach(_lang C CXX OBJC OBJCXX)
+      if(IPLUG2_IOS_PLATFORM STREQUAL "SIMULATOR")
+        set(CMAKE_${_lang}_OSX_DEPLOYMENT_TARGET_FLAG "-mios-simulator-version-min=")
+      else()
+        set(CMAKE_${_lang}_OSX_DEPLOYMENT_TARGET_FLAG "-miphoneos-version-min=")
+      endif()
+    endforeach()
+    unset(_lang)
+  endif()
 endif()
 
 # iOS deployment target

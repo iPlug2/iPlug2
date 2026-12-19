@@ -12,6 +12,7 @@
 include(${CMAKE_CURRENT_LIST_DIR}/AUv3iOS.cmake)
 
 function(iplug_configure_auv3iosframework target project_name)
+  _iplug_ios_bundle_id("${project_name}" bundle_id)
   target_link_libraries(${target} PUBLIC iPlug2::AUv3iOS)
 
   # Define OBJC_PREFIX for ObjC class name mangling (must match storyboard customClass)
@@ -53,7 +54,7 @@ function(iplug_configure_auv3iosframework target project_name)
 	<key>CFBundleExecutable</key>
 	<string>${project_name}AU</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.AcmeInc.${project_name}.AUv3Framework</string>
+	<string>${bundle_id}.AUv3Framework</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -80,7 +81,7 @@ function(iplug_configure_auv3iosframework target project_name)
     XCODE_ATTRIBUTE_SKIP_INSTALL "YES"
     XCODE_ATTRIBUTE_DEFINES_MODULE "YES"
     XCODE_ATTRIBUTE_DYLIB_INSTALL_NAME_BASE "@rpath"
-    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.AcmeInc.${project_name}.AUv3Framework"
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${bundle_id}.AUv3Framework"
   )
 
   # Create PkgInfo file for framework bundle (FMWK = framework) via staged
@@ -121,30 +122,5 @@ function(iplug_configure_auv3iosframework target project_name)
     PROPERTIES MACOSX_PACKAGE_LOCATION Headers
   )
 
-  # Compile storyboard to storyboardc and add to framework Resources
-  # iOS uses storyboards instead of XIBs
-  set(AU_VIEW_STORYBOARD ${PLUG_RESOURCES_DIR}/${project_name}-iOS-MainInterface.storyboard)
-  if(EXISTS ${AU_VIEW_STORYBOARD})
-    set(AU_VIEW_STORYBOARDC ${CMAKE_CURRENT_BINARY_DIR}/${project_name}-iOS-MainInterface.storyboardc)
-    add_custom_command(
-      OUTPUT ${AU_VIEW_STORYBOARDC}
-      COMMAND ibtool --compile ${AU_VIEW_STORYBOARDC} ${AU_VIEW_STORYBOARD}
-        ${IPLUG2_IBTOOL_TARGET_DEVICES}
-      DEPENDS ${AU_VIEW_STORYBOARD}
-      COMMENT "Compiling ${project_name}-iOS-MainInterface.storyboard"
-    )
-    # For Xcode, set the storyboard as a resource that gets compiled automatically
-    if(XCODE)
-      target_sources(${target} PRIVATE ${AU_VIEW_STORYBOARD})
-      set_source_files_properties(${AU_VIEW_STORYBOARD} PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources
-      )
-    else()
-      # For other generators, use the compiled storyboardc
-      target_sources(${target} PRIVATE ${AU_VIEW_STORYBOARDC})
-      set_source_files_properties(${AU_VIEW_STORYBOARDC} PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources
-      )
-    endif()
-  endif()
+  _iplug_ios_add_storyboard(${target} "${project_name}-iOS-MainInterface")
 endfunction()
