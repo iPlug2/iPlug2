@@ -12,6 +12,7 @@
 include(${CMAKE_CURRENT_LIST_DIR}/AUv3iOS.cmake)
 
 function(iplug_configure_auv3iosappex target project_name)
+  _iplug_ios_bundle_id("${project_name}" bundle_id)
   set(framework_target ${project_name}AU-ios-framework)
 
   # Appex is an app bundle (executable) with .appex extension
@@ -26,7 +27,9 @@ function(iplug_configure_auv3iosappex target project_name)
     set(APPEX_OUTPUT_DIR "${CMAKE_BINARY_DIR}/out/appex-build")
   endif()
 
-  set(APPEX_BUNDLE_ID "com.AcmeInc.${project_name}.AUv3")
+  _iplug_ios_add_main_interface(${target} ${project_name})
+
+  set(APPEX_BUNDLE_ID "${bundle_id}.AUv3")
 
   set_target_properties(${target} PROPERTIES
     MACOSX_BUNDLE TRUE
