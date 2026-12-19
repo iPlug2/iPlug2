@@ -27,6 +27,7 @@ function(iplug_configure_auv3iosappex target project_name)
     set(APPEX_OUTPUT_DIR "${CMAKE_BINARY_DIR}/out/appex-build")
   endif()
 
+  # Must come before the post-build copy to out/ below, so that the copy includes the storyboard
   _iplug_ios_add_storyboard(${target} "${project_name}-iOS-MainInterface")
 
   set(APPEX_BUNDLE_ID "${bundle_id}.AUv3")

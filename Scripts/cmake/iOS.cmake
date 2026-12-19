@@ -58,6 +58,35 @@ else()
   set(IPLUG2_IOS_SDK "iphoneos")
 endif()
 
+# Other generators pass CMAKE_OSX_SYSROOT straight to the compiler, which needs a path rather than an SDK name.
+# CMake resolves the name during project(), but the cache writes above discard that result.
+if(NOT XCODE)
+  execute_process(
+    COMMAND xcrun --sdk ${IPLUG2_IOS_SDK} --show-sdk-path
+    OUTPUT_VARIABLE _iplug_ios_sdk_path
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+  if(NOT IS_DIRECTORY "${_iplug_ios_sdk_path}")
+    message(FATAL_ERROR "iPlug2 iOS: could not find the ${IPLUG2_IOS_SDK} SDK with xcrun")
+  endif()
+  set(CMAKE_OSX_SYSROOT "${_iplug_ios_sdk_path}")
+  unset(_iplug_ios_sdk_path)
+
+  # project() chose the deployment target flag from the SDK it was given, which differs from ours when
+  # only IPLUG2_IOS_PLATFORM is set. The flag decides whether the objects are for the device or the simulator.
+  if(NOT IPLUG2_IOS_PLATFORM MATCHES "VISIONOS")
+    foreach(_lang C CXX OBJC OBJCXX)
+      if(IPLUG2_IOS_PLATFORM STREQUAL "SIMULATOR")
+        set(CMAKE_${_lang}_OSX_DEPLOYMENT_TARGET_FLAG "-mios-simulator-version-min=")
+      else()
+        set(CMAKE_${_lang}_OSX_DEPLOYMENT_TARGET_FLAG "-miphoneos-version-min=")
+      endif()
+    endforeach()
+    unset(_lang)
+  endif()
+endif()
+
 # iOS deployment target
 if(IPLUG2_IOS_PLATFORM MATCHES "VISIONOS")
   if(NOT DEFINED IPLUG2_XROS_DEPLOYMENT_TARGET)
