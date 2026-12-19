@@ -288,11 +288,7 @@ TEST_CASE("LFO: unipolar output is the bipolar output rescaled to [0, 1]", "[uni
   REQUIRE(maxError < 1e-12);
 }
 
-// SUSPECTED BUG (inconsistency): IPlug/Extras/LFO.h:192-193. For every other shape the unipolar
-// output is the bipolar output rescaled to [0, 1], but the two triangles are a quarter of a cycle
-// apart: the bipolar triangle starts at its midpoint rising (like the sine), while the unipolar one
-// starts at its minimum. Switching polarity therefore shifts the phase of a triangle LFO.
-TEST_CASE("LFO: unipolar triangle is the bipolar triangle rescaled to [0, 1]", "[.][bug]")
+TEST_CASE("LFO: unipolar triangle is the bipolar triangle rescaled to [0, 1]", "[unit][extras][lfo]")
 {
   auto unipolar = MakeLFO(48000., Lfo::kTriangle, false);
   auto bipolar = MakeLFO(48000., Lfo::kTriangle, true);
