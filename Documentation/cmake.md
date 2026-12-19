@@ -605,6 +605,9 @@ cmake -G Ninja -DIPLUG_VST3_DEPLOY_PATH=/custom/path ..
 
 **Code Signing (required for AUv3):**
 
+Deployed copies are signed with `IPLUG_CODESIGN_IDENTITY` (ad-hoc by default), including an embedded
+AUv3. The build output in `out/` is not signed, so to run the AUv3 from there:
+
 ```bash
 # Sign from innermost to outermost
 codesign -s - out/MyPlugin.app/Contents/Frameworks/MyPluginAU.framework

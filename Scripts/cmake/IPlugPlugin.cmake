@@ -191,7 +191,10 @@ function(_iplug_create_desktop_targets plugin_name formats sources ui_lib resour
     iplug_configure_target(${plugin_name}-app APP ${plugin_name} DEFER_DEPLOYMENT)
     _iplug_add_resources(${plugin_name}-app "${resources}")
     _iplug_add_web_resources(${plugin_name}-app "${web_resources}")
-    iplug_deploy_target(${plugin_name}-app APP ${plugin_name})
+    # With AUv3, the app is deployed once the extension has been embedded in it
+    if(NOT (APPLE AND "AUV3" IN_LIST formats))
+      iplug_deploy_target(${plugin_name}-app APP ${plugin_name})
+    endif()
   endif()
 
   # VST2 (conditional on SDK availability - deprecated)
@@ -314,6 +317,7 @@ function(_iplug_create_auv3_targets plugin_name formats sources ui_lib resources
   # Embed AUv3 appex in the APP target if it exists
   if("APP" IN_LIST formats AND TARGET ${plugin_name}-app)
     iplug_embed_auv3_in_app(${plugin_name}-app ${plugin_name})
+    iplug_deploy_target(${plugin_name}-app APP ${plugin_name})
   endif()
 endfunction()
 
