@@ -12,6 +12,46 @@
 
 include(${CMAKE_CURRENT_LIST_DIR}/IPlug.cmake)
 
+# Match the bundle prefix used by the project's iOS metadata scripts.
+function(_iplug_ios_bundle_id project_name out)
+  set(config "${PLUG_RESOURCES_DIR}/../config.h")
+  set(BUNDLE_DOMAIN com)
+  set(BUNDLE_MFR AcmeInc)
+  set(BUNDLE_NAME "${project_name}")
+  if(EXISTS "${config}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${config}")
+    file(STRINGS "${config}" definitions REGEX "^[ \t]*#[ \t]*define[ \t]+BUNDLE_")
+    foreach(line IN LISTS definitions)
+      if(line MATCHES "define[ \t]+(BUNDLE_DOMAIN|BUNDLE_MFR|BUNDLE_NAME)[ \t]+\"([^\"]+)\"")
+        set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+      endif()
+    endforeach()
+  endif()
+  set(${out} "${BUNDLE_DOMAIN}.${BUNDLE_MFR}.${BUNDLE_NAME}" PARENT_SCOPE)
+endfunction()
+
+# The app and extension load MainInterface from their own main bundles.
+function(_iplug_ios_add_main_interface target project_name)
+  set(board "${PLUG_RESOURCES_DIR}/${project_name}-iOS-MainInterface.storyboard")
+  if(NOT EXISTS "${board}")
+    return()
+  endif()
+  if(NOT XCODE)
+    # Each target owns its output so parallel builds cannot race.
+    set(compiled "${CMAKE_CURRENT_BINARY_DIR}/${target}/${project_name}-iOS-MainInterface.storyboardc")
+    add_custom_command(
+      OUTPUT "${compiled}"
+      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/${target}"
+      COMMAND ibtool --compile "${compiled}" "${board}" ${IPLUG2_IBTOOL_TARGET_DEVICES}
+      DEPENDS "${board}"
+      VERBATIM
+    )
+    set(board "${compiled}")
+  endif()
+  target_sources(${target} PRIVATE "${board}")
+  set_source_files_properties("${board}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+endfunction()
+
 if(NOT TARGET iPlug2::AUv3iOS)
   if(NOT IOS)
     message(WARNING "AUv3iOS is only supported when building for iOS (CMAKE_SYSTEM_NAME=iOS)")

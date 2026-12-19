@@ -25,17 +25,21 @@ endif()
 # iOS platform option: OS (device), SIMULATOR, or VISIONOS
 # Auto-detect from CMAKE_SYSTEM_NAME for visionOS (CMake 3.28+)
 if(NOT DEFINED IPLUG2_IOS_PLATFORM)
+  string(TOLOWER "${CMAKE_OSX_SYSROOT}" _iplug_ios_sysroot)
   if(VISIONOS)
-    # Detect simulator vs device from CMAKE_OSX_SYSROOT if set
-    if(CMAKE_OSX_SYSROOT MATCHES "simulator")
+    if(_iplug_ios_sysroot MATCHES "simulator")
       set(IPLUG2_IOS_PLATFORM "VISIONOS_SIMULATOR" CACHE STRING "iOS platform")
     else()
       set(IPLUG2_IOS_PLATFORM "VISIONOS" CACHE STRING "iOS platform")
     endif()
+  elseif(_iplug_ios_sysroot MATCHES "iphonesimulator")
+    set(IPLUG2_IOS_PLATFORM "SIMULATOR" CACHE STRING "iOS platform")
   else()
     set(IPLUG2_IOS_PLATFORM "OS" CACHE STRING "iOS platform to build for (OS, SIMULATOR, VISIONOS, VISIONOS_SIMULATOR)")
   endif()
 endif()
+
+unset(_iplug_ios_sysroot)
 
 # Configure SDK based on platform
 # Note: FORCE is required because CMake's iOS toolchain sets CMAKE_OSX_SYSROOT before our code runs

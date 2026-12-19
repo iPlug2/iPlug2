@@ -23,6 +23,7 @@ set(IPLUG_IOS_APP_SOURCES
 )
 
 function(iplug_configure_iosapp target project_name)
+  _iplug_ios_bundle_id("${project_name}" bundle_id)
   # Determine iOS app icon name - examples use "ProjectiOSAppIcon", others may use "Project-iOS"
   set(IOS_APPICON_NAME "${project_name}iOSAppIcon")
   if(EXISTS "${PLUG_RESOURCES_DIR}/Images.xcassets/${project_name}-iOS.appiconset")
@@ -78,7 +79,7 @@ function(iplug_configure_iosapp target project_name)
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out"
     # iOS App Xcode attributes
     XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED "NO"
-    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "com.AcmeInc.${project_name}"
+    XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${bundle_id}"
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "${IPLUG2_TARGETED_DEVICE_FAMILY}"
     XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "${IOS_APPICON_NAME}"
   )
@@ -143,30 +144,7 @@ function(iplug_configure_iosapp target project_name)
     endif()
   endif()
 
-  # AUv3 MainInterface storyboard - needed in app bundle for AppViewController to load
-  # (AppViewController loads it with bundle:nil which searches main bundle)
-  set(MAININTERFACE_STORYBOARD ${PLUG_RESOURCES_DIR}/${project_name}-iOS-MainInterface.storyboard)
-  if(EXISTS ${MAININTERFACE_STORYBOARD})
-    if(XCODE)
-      target_sources(${target} PRIVATE ${MAININTERFACE_STORYBOARD})
-      set_source_files_properties(${MAININTERFACE_STORYBOARD} PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources
-      )
-    else()
-      set(MAININTERFACE_STORYBOARDC ${CMAKE_CURRENT_BINARY_DIR}/${project_name}-iOS-MainInterface-app.storyboardc)
-      add_custom_command(
-        OUTPUT ${MAININTERFACE_STORYBOARDC}
-        COMMAND ibtool --compile ${MAININTERFACE_STORYBOARDC} ${MAININTERFACE_STORYBOARD}
-          ${IPLUG2_IBTOOL_TARGET_DEVICES}
-        DEPENDS ${MAININTERFACE_STORYBOARD}
-        COMMENT "Compiling ${project_name}-iOS-MainInterface.storyboard for app"
-      )
-      target_sources(${target} PRIVATE ${MAININTERFACE_STORYBOARDC})
-      set_source_files_properties(${MAININTERFACE_STORYBOARDC} PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources
-      )
-    endif()
-  endif()
+  _iplug_ios_add_main_interface(${target} ${project_name})
 
   # Add asset catalog for app icons
   set(ASSET_CATALOG ${PLUG_RESOURCES_DIR}/Images.xcassets)
