@@ -697,10 +697,17 @@ emrun --no_emrun_detect index.html
   POSIX fd extensions when available, and fall back to `on_main_thread` callbacks
 - Native Wayland is not supported; editors run through XWayland
 - NanoVG/GL3 remains the default. For Skia/GL3 or Skia/CPU, run
-  `Dependencies/IGraphics/build-skia-linux.sh` to build the pinned Skia
-  `chrome/m158` revision. This installs headers and matching static libraries
-  below `Dependencies/Build/linux` (or set `IPLUG_SKIA_LINUX_DIR` to an
-  alternative installation directory for both the script and CMake).
+  `Dependencies/download-prebuilt-libs.sh` on Linux to fetch prebuilt Skia
+  `chrome/m158` headers and static libraries for x86_64 or arm64 into
+  `Dependencies/Build/linux`, replacing what is there. They are built on
+  Ubuntu 22.04, so they need glibc 2.35 and libstdc++ 11 or newer. Alternatively, run
+  `Dependencies/IGraphics/build-skia-linux.sh` to build the pinned revision
+  from source (set `CC`/`CXX` to choose the compiler). Both install
+  below `Dependencies/Build/linux`. To keep a source build elsewhere, set
+  `IPLUG_SKIA_LINUX_DIR` for the build script and CMake (the download script
+  always writes to `Dependencies/Build/linux`).
+  Either way, Skia uses the system Fontconfig, Expat and FreeType, so install
+  their development packages (e.g. `libfontconfig-dev libexpat1-dev libfreetype-dev`).
   Required archives: `libskia.a`, `libsvg.a`, `libskparagraph.a`,
   `libskshaper.a`, `libskunicode_core.a`, `libskunicode_icu.a`.
   Use Release Skia archives, as produced by the script, for all plugin build
@@ -710,11 +717,11 @@ emrun --no_emrun_detect index.html
   literals stay `const char*`).
   Build with `-DIGRAPHICS_BACKEND=SKIA` and either
   `-DIGRAPHICS_RENDERER=GL3` or `-DIGRAPHICS_RENDERER=CPU`.
-  For example, on a Linux machine with Ninja, Python 3, Git and development
-  headers for Fontconfig, Expat and FreeType installed:
+  For example, on a Linux machine with Ninja and development headers for
+  Fontconfig, Expat and FreeType installed:
 
   ```bash
-  Dependencies/IGraphics/build-skia-linux.sh
+  (cd Dependencies && ./download-prebuilt-libs.sh)
   cmake -S Examples/IPlugEffect -B build/linux-skia-cpu -G Ninja \
     -DIGRAPHICS_BACKEND=SKIA -DIGRAPHICS_RENDERER=CPU
   cmake --build build/linux-skia-cpu --target IPlugEffect-app

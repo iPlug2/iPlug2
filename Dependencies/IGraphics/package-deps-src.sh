@@ -3,8 +3,8 @@
 # This script is called on the CI/CD server in order to thin out unnessecary files from the built libs
 # So that the zip downloads are a reasonable size
 
-rm *.log
-rm -r tmp
+rm -f *.log
+rm -rf tmp
 mv ./src/skia/include ./skia_include_tmp
 mv ./src/skia/modules/skottie ./skia_skottie_tmp
 mv ./src/skia/modules/skparagraph ./skia_skparagraph_tmp

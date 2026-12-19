@@ -1,0 +1,173 @@
+name: Linux Skia Prebuilt Libs
+
+# Builds prebuilt Linux Skia libs (headers + Release static archives) for
+# Dependencies/download-prebuilt-libs.sh, checks that a plugin links against
+# them, and optionally uploads the zips to the deps release.
+#
+# Built on Ubuntu 22.04 so the archives work with its libstdc++ and anything newer.
+# Users still need the fontconfig, expat and freetype development packages,
+# because Skia uses the system libraries for fonts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Upload the zips to the release below'
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Release tag to upload to'
+        type: string
+        default: 'deps-skia-m158'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'Dependencies/IGraphics/build-skia-linux.sh'
+      - 'Dependencies/IGraphics/package-deps-src.sh'
+      - 'Dependencies/download-prebuilt-libs.sh'
+      - '.github/workflows/skia-linux-prebuilt.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Never cancel a manual run, which may be uploading to the release
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build Skia (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: X64
+            runner: ubuntu-22.04
+          - arch: ARM64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      ZIP_NAME: IPLUG2_DEPS_LINUX_${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config python3 git zip \
+            libfontconfig-dev libexpat1-dev libfreetype-dev libgl-dev
+
+      - name: Build Skia
+        env:
+          CC: gcc
+          CXX: g++
+        run: SKIA_JOBS=$(nproc) ./Dependencies/IGraphics/build-skia-linux.sh
+
+      - name: Package headers and libs
+        run: |
+          linux=Dependencies/Build/linux
+          cp $linux/src/skia/LICENSE $linux/LICENSE-skia
+          rm -rf $linux/out
+          (cd $linux && bash ../../IGraphics/package-deps-src.sh)
+          for l in skia svg skparagraph skshaper skunicode_core skunicode_icu; do
+            test -f "$linux/lib/lib$l.a" || { echo "Missing lib$l.a" >&2; exit 1; }
+          done
+          for f in include/core/SkSurface.h modules/svg/include/SkSVGDOM.h modules/skparagraph/include/Paragraph.h modules/skcms/skcms.h; do
+            test -f $linux/src/skia/$f || { echo "Missing $f" >&2; exit 1; }
+          done
+          mkdir -p dist/$ZIP_NAME
+          mv $linux dist/$ZIP_NAME/linux
+          (cd dist && zip -qr $ZIP_NAME.zip $ZIP_NAME)
+          ls -la dist/$ZIP_NAME/linux/lib dist/$ZIP_NAME.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: dist/${{ env.ZIP_NAME }}.zip
+          if-no-files-found: error
+
+  test:
+    name: Link IPlugEffect (${{ matrix.runner }}, ${{ matrix.renderer }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        # Link with each distro's default GCC; 24.04 checks a newer toolchain
+        runner: [ubuntu-22.04, ubuntu-22.04-arm, ubuntu-24.04]
+        renderer: [GL3, CPU]
+        include:
+          - runner: ubuntu-22.04
+            arch: X64
+          - runner: ubuntu-22.04-arm
+            arch: ARM64
+          - runner: ubuntu-24.04
+            arch: X64
+    runs-on: ${{ matrix.runner }}
+    env:
+      ZIP_NAME: IPLUG2_DEPS_LINUX_${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config unzip \
+            libgtk-3-dev libfreetype-dev libfontconfig-dev libexpat1-dev \
+            libasound2-dev libgl-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxi-dev libxext-dev libxrender-dev libxrandr-dev libxfixes-dev libxcursor-dev
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ZIP_NAME }}
+          path: Dependencies
+
+      - name: Unpack like download-prebuilt-libs.sh
+        working-directory: Dependencies
+        run: |
+          mkdir -p Build
+          unzip -oq $ZIP_NAME.zip
+          mv $ZIP_NAME/* Build
+          rm -r $ZIP_NAME $ZIP_NAME.zip
+
+      - name: Download public SDKs
+        run: cd Dependencies/IPlug && ./download-iplug-sdks.sh
+
+      - name: Configure
+        run: |
+          cmake -S Examples/IPlugEffect -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DIPLUG_DEPLOY_PLUGINS=OFF \
+            -DIGRAPHICS_BACKEND=SKIA -DIGRAPHICS_RENDERER=${{ matrix.renderer }}
+
+      - name: Build app, VST3 and CLAP
+        run: cmake --build build --target IPlugEffect-app IPlugEffect-vst3 IPlugEffect-clap
+
+      - name: Check the binaries load
+        run: |
+          # Fails on unresolved symbols or missing shared libraries
+          for f in $(find build -name 'IPlugEffect*.so' -o -name IPlugEffect -type f -perm -u+x); do
+            echo "$f"; ldd -r "$f" | grep -E 'undefined symbol|not found' && exit 1 || true
+          done
+
+  publish:
+    name: Upload to release
+    needs: [build, test]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: IPLUG2_DEPS_LINUX_*
+          merge-multiple: true
+          path: dist
+
+      - name: Upload zips
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: gh release upload "$TAG" dist/*.zip --clobber --repo "${{ github.repository }}"
