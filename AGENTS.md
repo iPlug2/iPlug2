@@ -12,7 +12,7 @@ This is the iPlug2 framework repository. Upstream: https://github.com/iPlug2/iPl
 Cross-platform C++ audio plugin framework with two main components:
 
 1. **IPlug** - Core plugin abstraction layer
-2. **IGraphics** - GUI toolkit with multiple backends (NanoVG - lightweight, fast, Skia - heavyweight, better quality)
+2. **IGraphics** - GUI toolkit with multiple backends (NanoVG - lightweight, fast, Skia - heavyweight, better quality, CoreGraphics - macOS/iOS only, no dependencies)
 
 **Plugin Formats:** CLAP, VST3, AUv2/AUv3, AAX, WAM (VST2 is supported but deprecated)
 **Extra Formats:** Standalone App, REAPER extensions (& REAPER plugins - plugins that call the REAPER API)
@@ -25,7 +25,7 @@ Cross-platform C++ audio plugin framework with two main components:
 ├── IGraphics/          # UI framework
 ├── IGraphics/Controls  # UI controls library
 ├── IGraphics/Platforms # Platform-specific implementations
-├── IGraphics/Drawing   # Drawing implementations (NanoVG, Skia)
+├── IGraphics/Drawing   # Drawing implementations (NanoVG, Skia, CoreGraphics)
 ├── Dependencies/       # Third-party libs/SDKs (don't modify)
 ├── Examples/           # Template projects
 ├── Tests/              # Framework test projects
