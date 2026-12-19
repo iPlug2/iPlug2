@@ -11,6 +11,12 @@ include(${IPLUG2_DIR}/iPlug2.cmake)
 
 find_package(iPlug2 REQUIRED)
 
+# iOS always creates AUv3 and app targets, even for this VST3-only example.
+if(IOS)
+  message(STATUS "Skipping ${PROJECT_NAME}: VST3 ARA is unavailable on ${CMAKE_SYSTEM_NAME}.")
+  return()
+endif()
+
 # ARA is an extension of VST3, so the VST3_ARA format produces a single .vst3 bundle
 # that also exposes the ARA plug-in extension. The ARA SDK (ARA_API + ARA_Library) is
 # fetched automatically via FetchContent if not found in Dependencies/IPlug/ARA_SDK.
