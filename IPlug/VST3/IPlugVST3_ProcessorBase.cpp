@@ -352,77 +352,187 @@ void IPlugVST3ProcessorBase::ProcessParameterChanges(ProcessData& data, IPlugQue
   }
 }
 
+namespace
+{
+// A copy of a host audio bus with every channel pointer advanced by a sample
+// offset, for processing an oversized block in chunks. The advanced pointers
+// are written into caller-owned arrays that are reused for every bus and
+// chunk (AttachBuffers() only reads them during the call), so once the
+// arrays have grown to the widest bus no further allocation happens.
+// At offset 0 the host bus is returned unchanged and nothing is allocated.
+AudioBusBuffers GetOffsetAudioBus(const AudioBusBuffers& bus, int32 sampleSize, int offset, std::vector<float*>& buffers32, std::vector<double*>& buffers64)
+{
+  AudioBusBuffers result = bus;
+
+  if (offset != 0 && bus.numChannels > 0)
+  {
+    if (sampleSize == kSample32 && bus.channelBuffers32)
+    {
+      buffers32.resize(bus.numChannels);
+      for (int32 i = 0; i < bus.numChannels; ++i)
+        buffers32[i] = bus.channelBuffers32[i] ? bus.channelBuffers32[i] + offset : nullptr;
+      result.channelBuffers32 = buffers32.data();
+    }
+    else if (sampleSize == kSample64 && bus.channelBuffers64)
+    {
+      buffers64.resize(bus.numChannels);
+      for (int32 i = 0; i < bus.numChannels; ++i)
+        buffers64[i] = bus.channelBuffers64[i] ? bus.channelBuffers64[i] + offset : nullptr;
+      result.channelBuffers64 = buffers64.data();
+    }
+  }
+
+  return result;
+}
+} // namespace
+
 void IPlugVST3ProcessorBase::ProcessAudio(ProcessData& data, ProcessSetup& setup, const BusList& ins, const BusList& outs)
 {
   int32 sampleSize = setup.symbolicSampleSize;
-    
+
   if (sampleSize == kSample32 || sampleSize == kSample64)
   {
-    if (data.numInputs)
-    {
-      SetChannelConnections(ERoute::kInput, 0, MaxNChannels(ERoute::kInput), false);
+    const int blockSize = GetBlockSize();
+    const int numSamples = data.numSamples;
 
-      if (ins.size() > 1)
+    // A host must not send more than maxSamplesPerBlock samples (which is
+    // what SetBlockSize() allocated the scratch buffers for), but if it does
+    // the block is processed in block-sized chunks below, so that no copy
+    // into or out of the scratch buffers can overflow them.
+    if (blockSize <= 0 && numSamples > 0)
+    {
+      // No usable block size has been declared, so there is no chunk size to
+      // fall back on: silence the outputs rather than process into buffers
+      // that were never sized for this block.
+      for (int outBus = 0; outBus < data.numOutputs; ++outBus)
       {
-        if (ins[1].get()->isActive()) // Sidechain is active
+        AudioBusBuffers& bus = data.outputs[outBus];
+
+        for (int32 chan = 0; chan < bus.numChannels; ++chan)
         {
-          mSidechainActive = true;
-          SetChannelConnections(ERoute::kInput, 0, data.inputs[0].numChannels, true);
-          SetChannelConnections(ERoute::kInput, mMaxNChansForMainInputBus, data.inputs[1].numChannels, true);
+          if (sampleSize == kSample32)
+          {
+            if (bus.channelBuffers32 && bus.channelBuffers32[chan])
+              memset(bus.channelBuffers32[chan], 0, numSamples * sizeof(float));
+          }
+          else if (bus.channelBuffers64 && bus.channelBuffers64[chan])
+            memset(bus.channelBuffers64[chan], 0, numSamples * sizeof(double));
+        }
+      }
+
+      return;
+    }
+
+    if (numSamples < 0)
+      return; // invalid host block length: nothing safe to process
+
+    // Reused across all buses and chunks below; only ever sized when a chunk
+    // starts at a non-zero offset, so conforming blocks allocate nothing.
+    std::vector<float*> offsetBuffers32;
+    std::vector<double*> offsetBuffers64;
+
+    // Absolute time info is set once per host block (PrepareProcessContext);
+    // advance it per chunk and restore it when the loop finishes. The loop
+    // has no early returns, so the restore below always runs.
+    const double blockStartSamplePos = mTimeInfo.mSamplePos;
+    const double blockStartPPQPos = mTimeInfo.mPPQPos;
+    const double samplesPerBeat = GetSamplesPerBeat();
+
+    // A do-while, so that a zero-length host block still runs a single
+    // zero-size chunk, as it did before chunked processing.
+    int offset = 0;
+
+    do
+    {
+      const int chunkSize = std::max(0, std::min(blockSize, numSamples - offset));
+
+      if (data.numInputs)
+      {
+        SetChannelConnections(ERoute::kInput, 0, MaxNChannels(ERoute::kInput), false);
+
+        if (ins.size() > 1)
+        {
+          if (ins[1].get()->isActive()) // Sidechain is active
+          {
+            mSidechainActive = true;
+            SetChannelConnections(ERoute::kInput, 0, data.inputs[0].numChannels, true);
+            SetChannelConnections(ERoute::kInput, mMaxNChansForMainInputBus, data.inputs[1].numChannels, true);
+          }
+          else
+          {
+            if (mSidechainActive)
+            {
+              ZeroScratchBuffers();
+              mSidechainActive = false;
+            }
+
+            SetChannelConnections(ERoute::kInput, 0, data.inputs[0].numChannels, true);
+          }
+
+          {
+            AudioBusBuffers inBus = GetOffsetAudioBus(data.inputs[0], sampleSize, offset, offsetBuffers32, offsetBuffers64);
+            AttachBuffers(ERoute::kInput, 0, data.inputs[0].numChannels, inBus, chunkSize, sampleSize);
+          }
+
+          if (mSidechainActive)
+          {
+            AudioBusBuffers sidechainBus = GetOffsetAudioBus(data.inputs[1], sampleSize, offset, offsetBuffers32, offsetBuffers64);
+            AttachBuffers(ERoute::kInput, mMaxNChansForMainInputBus, data.inputs[1].numChannels, sidechainBus, chunkSize, sampleSize);
+          }
         }
         else
         {
-          if (mSidechainActive)
-          {
-            ZeroScratchBuffers();
-            mSidechainActive = false;
-          }
-          
+          SetChannelConnections(ERoute::kInput, 0, MaxNChannels(ERoute::kInput), false);
           SetChannelConnections(ERoute::kInput, 0, data.inputs[0].numChannels, true);
+
+          AudioBusBuffers inBus = GetOffsetAudioBus(data.inputs[0], sampleSize, offset, offsetBuffers32, offsetBuffers64);
+          AttachBuffers(ERoute::kInput, 0, data.inputs[0].numChannels, inBus, chunkSize, sampleSize);
         }
-        
-        AttachBuffers(ERoute::kInput, 0, data.inputs[0].numChannels, data.inputs[0], data.numSamples, sampleSize);
-        
-        if(mSidechainActive)
-          AttachBuffers(ERoute::kInput, mMaxNChansForMainInputBus, data.inputs[1].numChannels, data.inputs[1], data.numSamples, sampleSize);
+      }
+
+      for (int outBus = 0, chanOffset = 0; outBus < data.numOutputs; ++outBus)
+      {
+        int busChannels = data.outputs[outBus].numChannels;
+        SetChannelConnections(ERoute::kOutput, chanOffset, busChannels, outs[outBus].get()->isActive());
+        SetChannelConnections(ERoute::kOutput, chanOffset + busChannels, MaxNChannels(ERoute::kOutput) - (chanOffset + busChannels), false);
+
+        AudioBusBuffers outBusBuffers = GetOffsetAudioBus(data.outputs[outBus], sampleSize, offset, offsetBuffers32, offsetBuffers64);
+        AttachBuffers(ERoute::kOutput, chanOffset, busChannels, outBusBuffers, chunkSize, sampleSize);
+        chanOffset += busChannels;
+      }
+
+      // Chunks after the first start later in the host block, so the
+      // absolute time info must advance with the chunk offset.
+      mTimeInfo.mSamplePos = blockStartSamplePos + offset;
+      mTimeInfo.mPPQPos = blockStartPPQPos + (samplesPerBeat > 0.0 ? offset / samplesPerBeat : 0.0);
+
+      if (GetBypassed())
+      {
+        if (sampleSize == kSample32)
+          PassThroughBuffers(0.f, chunkSize); // single precision
+        else
+          PassThroughBuffers(0.0, chunkSize); // double precision
       }
       else
       {
-        SetChannelConnections(ERoute::kInput, 0, MaxNChannels(ERoute::kInput), false);
-        SetChannelConnections(ERoute::kInput, 0, data.inputs[0].numChannels, true);
-        AttachBuffers(ERoute::kInput, 0, data.inputs[0].numChannels, data.inputs[0], data.numSamples, sampleSize);
-      }
-    }
-    
-    for (int outBus = 0, chanOffset = 0; outBus < data.numOutputs; outBus++)
-    {
-      int busChannels = data.outputs[outBus].numChannels;
-      SetChannelConnections(ERoute::kOutput, chanOffset, busChannels, outs[outBus].get()->isActive());
-      SetChannelConnections(ERoute::kOutput, chanOffset + busChannels, MaxNChannels(ERoute::kOutput) - (chanOffset + busChannels), false);
-      AttachBuffers(ERoute::kOutput, chanOffset, busChannels, data.outputs[outBus], data.numSamples, sampleSize);
-      chanOffset += busChannels;
-    }
-    
-    if (GetBypassed())
-    {
-      if (sampleSize == kSample32)
-        PassThroughBuffers(0.f, data.numSamples); // single precision
-      else
-        PassThroughBuffers(0.0, data.numSamples); // double precision
-    }
-    else
-    {
 #ifdef PARAMS_MUTEX
-      mPlug.mParams_mutex.Enter();
+        mPlug.mParams_mutex.Enter();
 #endif
-      if (sampleSize == kSample32)
-        ProcessBuffers(0.f, data.numSamples); // single precision
-      else
-        ProcessBuffers(0.0, data.numSamples); // double precision
+        if (sampleSize == kSample32)
+          ProcessBuffers(0.f, chunkSize); // single precision
+        else
+          ProcessBuffers(0.0, chunkSize); // double precision
 #ifdef PARAMS_MUTEX
       mPlug.mParams_mutex.Leave();
 #endif
+      }
+
+      offset += chunkSize;
     }
+    while (offset < numSamples);
+
+    mTimeInfo.mSamplePos = blockStartSamplePos;
+    mTimeInfo.mPPQPos = blockStartPPQPos;
   }
 }
 
