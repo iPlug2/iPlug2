@@ -77,6 +77,7 @@ generate_build_files() {
     skia_enable_skottie = true
     skia_enable_pdf = false
     skia_enable_ganesh = true
+    skia_enable_graphite = true
     skia_enable_skparagraph = true
     skia_ios_use_signing = false
     cc = \"clang\"
