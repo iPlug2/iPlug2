@@ -327,6 +327,8 @@ function(_iplug_create_ios_targets plugin_name formats sources ui_lib resources 
   endif()
 
   # iOS AUv3 Framework containing plugin code
+  # Note: Resources are NOT added to the framework - the appex loads them
+  # from the parent app's Resources folder (see IPlugPaths.mm)
   add_library(${plugin_name}AU-ios-framework SHARED ${sources})
   iplug_add_target(${plugin_name}AU-ios-framework PUBLIC
     LINK iPlug2::AUv3iOS ${ui_lib} ${base_lib}
@@ -337,8 +339,6 @@ function(_iplug_create_ios_targets plugin_name formats sources ui_lib resources 
   iplug_get_auv3ios_appex_source(${plugin_name} IOS_APPEX_SOURCE)
   add_executable(${plugin_name}AUv3-ios-appex ${IOS_APPEX_SOURCE})
   iplug_configure_target(${plugin_name}AUv3-ios-appex AUv3iOSAppex ${plugin_name})
-  _iplug_add_resources(${plugin_name}AUv3-ios-appex "${resources}")
-  _iplug_add_web_resources(${plugin_name}AUv3-ios-appex "${web_resources}")
 
   # iOS Standalone App that hosts the AUv3 for testing
   add_executable(${plugin_name}-ios-app ${sources})

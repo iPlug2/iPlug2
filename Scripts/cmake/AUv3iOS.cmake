@@ -14,42 +14,81 @@ include(${CMAKE_CURRENT_LIST_DIR}/IPlug.cmake)
 
 # Match the bundle prefix used by the project's iOS metadata scripts.
 function(_iplug_ios_bundle_id project_name out)
-  set(config "${PLUG_RESOURCES_DIR}/../config.h")
+  if(IPLUG2_IOS_CONFIG_HEADER)
+    get_filename_component(config "${IPLUG2_IOS_CONFIG_HEADER}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+  else()
+    get_filename_component(config "${PLUG_RESOURCES_DIR}/../config.h" ABSOLUTE)
+  endif()
+
   set(BUNDLE_DOMAIN com)
   set(BUNDLE_MFR AcmeInc)
   set(BUNDLE_NAME "${project_name}")
   if(EXISTS "${config}")
+    # Make-based regeneration can miss same-second edits. Reconfigure explicitly in that case.
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${config}")
     file(STRINGS "${config}" definitions REGEX "^[ \t]*#[ \t]*define[ \t]+BUNDLE_")
+    set(missing BUNDLE_DOMAIN BUNDLE_MFR BUNDLE_NAME)
     foreach(line IN LISTS definitions)
-      if(line MATCHES "define[ \t]+(BUNDLE_DOMAIN|BUNDLE_MFR|BUNDLE_NAME)[ \t]+\"([^\"]+)\"")
-        set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+      # Only accept a single quoted literal, never a partial macro expression.
+      if(line MATCHES "define[ \t]+(BUNDLE_DOMAIN|BUNDLE_MFR|BUNDLE_NAME)[ \t]+\"([^\"]*)\"[ \t]*(//.*|/\\*.*\\*/[ \t]*)?$")
+        set(key "${CMAKE_MATCH_1}")
+        set(value "${CMAKE_MATCH_2}")
+        if(NOT value MATCHES "^[A-Za-z0-9-]+([.][A-Za-z0-9-]+)*$")
+          message(FATAL_ERROR "${config}: invalid ${key} '${value}' for an iOS bundle identifier")
+        endif()
+        set(${key} "${value}")
+        list(REMOVE_ITEM missing "${key}")
       endif()
     endforeach()
+    if(missing)
+      message(STATUS "${config}: using defaults for missing or non-literal definitions: ${missing}")
+    endif()
+  else()
+    message(STATUS "${config} not found, using default iOS bundle ID for ${project_name}. Set IPLUG2_IOS_CONFIG_HEADER to override the path.")
   endif()
   set(${out} "${BUNDLE_DOMAIN}.${BUNDLE_MFR}.${BUNDLE_NAME}" PARENT_SCOPE)
 endfunction()
 
-# The app and extension load MainInterface from their own main bundles.
-function(_iplug_ios_add_main_interface target project_name)
-  set(board "${PLUG_RESOURCES_DIR}/${project_name}-iOS-MainInterface.storyboard")
+# Other generators do not expand Xcode build settings in the app or extension plist.
+function(_iplug_ios_bundle_plist filename bundle_id out)
+  set(source "${PLUG_RESOURCES_DIR}/${filename}")
+  if(XCODE)
+    set(${out} "${source}" PARENT_SCOPE)
+    return()
+  endif()
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+  file(READ "${source}" contents)
+  string(REPLACE "$(PRODUCT_BUNDLE_IDENTIFIER)" "${bundle_id}" contents "${contents}")
+  set(path "${CMAKE_CURRENT_BINARY_DIR}/${filename}")
+  set(existing "")
+  if(EXISTS "${path}")
+    file(READ "${path}" existing)
+  endif()
+  if(NOT existing STREQUAL contents)
+    file(WRITE "${path}" "${contents}")
+  endif()
+  set(${out} "${path}" PARENT_SCOPE)
+endfunction()
+
+function(_iplug_ios_add_storyboard target name)
+  set(board "${PLUG_RESOURCES_DIR}/${name}.storyboard")
   if(NOT EXISTS "${board}")
     return()
   endif()
-  if(NOT XCODE)
-    # Each target owns its output so parallel builds cannot race.
-    set(compiled "${CMAKE_CURRENT_BINARY_DIR}/${target}/${project_name}-iOS-MainInterface.storyboardc")
-    add_custom_command(
-      OUTPUT "${compiled}"
-      COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/${target}"
-      COMMAND ibtool --compile "${compiled}" "${board}" ${IPLUG2_IBTOOL_TARGET_DEVICES}
-      DEPENDS "${board}"
+  if(XCODE)
+    target_sources(${target} PRIVATE "${board}")
+    set_source_files_properties("${board}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  else()
+    # A storyboardc is a directory. CMake's single-file resource copy leaves it
+    # empty, so compile directly into each target's own bundle before embedding.
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${board}")
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND ibtool --compile "$<TARGET_BUNDLE_DIR:${target}>/${name}.storyboardc" "${board}"
+        ${IPLUG2_IBTOOL_TARGET_DEVICES}
+      COMMENT "Compiling ${name}.storyboard for ${target}"
       VERBATIM
     )
-    set(board "${compiled}")
   endif()
-  target_sources(${target} PRIVATE "${board}")
-  set_source_files_properties("${board}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 endfunction()
 
 if(NOT TARGET iPlug2::AUv3iOS)
@@ -153,6 +192,9 @@ function(iplug_embed_auv3ios_in_app app_target project_name)
       COMMENT "Embedding iOS AUv3 (framework + appex) in ${project_name}.app"
     )
   else()
+    # Refresh the embedded bundles when an extension or framework input changes.
+    set_property(TARGET ${app_target} APPEND PROPERTY LINK_DEPENDS
+      "$<TARGET_FILE:${appex_target}>" "$<TARGET_FILE:${framework_target}>")
     add_custom_command(TARGET ${app_target} POST_BUILD
       # Copy framework to App/Frameworks/
       COMMAND ${CMAKE_COMMAND} -E make_directory

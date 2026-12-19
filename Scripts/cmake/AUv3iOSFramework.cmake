@@ -122,5 +122,5 @@ function(iplug_configure_auv3iosframework target project_name)
     PROPERTIES MACOSX_PACKAGE_LOCATION Headers
   )
 
-  _iplug_ios_add_main_interface(${target} ${project_name})
+  _iplug_ios_add_storyboard(${target} "${project_name}-iOS-MainInterface")
 endfunction()

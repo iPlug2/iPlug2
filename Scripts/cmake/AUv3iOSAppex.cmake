@@ -27,13 +27,14 @@ function(iplug_configure_auv3iosappex target project_name)
     set(APPEX_OUTPUT_DIR "${CMAKE_BINARY_DIR}/out/appex-build")
   endif()
 
-  _iplug_ios_add_main_interface(${target} ${project_name})
+  _iplug_ios_add_storyboard(${target} "${project_name}-iOS-MainInterface")
 
   set(APPEX_BUNDLE_ID "${bundle_id}.AUv3")
 
+  _iplug_ios_bundle_plist("${project_name}-iOS-AUv3-Info.plist" "${APPEX_BUNDLE_ID}" bundle_plist)
   set_target_properties(${target} PROPERTIES
     MACOSX_BUNDLE TRUE
-    MACOSX_BUNDLE_INFO_PLIST ${PLUG_RESOURCES_DIR}/${project_name}-iOS-AUv3-Info.plist
+    MACOSX_BUNDLE_INFO_PLIST "${bundle_plist}"
     RUNTIME_OUTPUT_DIRECTORY "${APPEX_OUTPUT_DIR}"
     OUTPUT_NAME "${project_name}AppExtension"
     # iOS-specific Xcode attributes
@@ -71,7 +72,7 @@ function(iplug_configure_auv3iosappex target project_name)
     )
   endif()
 
-  # Post-build: Create PkgInfo (and for Ninja, move the bundle to out/).
+  # Post-build: Create PkgInfo (and for Ninja, copy the bundle to out/).
   # PkgInfo via staged source + `cmake -E copy` (see APP.cmake for rationale).
   set(AUV3_IOS_APPEX_PKGINFO_SRC "${CMAKE_CURRENT_BINARY_DIR}/PkgInfo_${target}")
   file(WRITE "${AUV3_IOS_APPEX_PKGINFO_SRC}" "XPC!????")
@@ -85,28 +86,12 @@ function(iplug_configure_auv3iosappex target project_name)
       COMMENT "Building ${APPEX_BUNDLE_NAME} (iOS)"
     )
   else()
-    # For Ninja/other generators: nothing expands Xcode build settings in the Info.plist, so substitute the bundle ID
-    # (the example plists use no other build settings). Reconfigure when the plist changes, and only write the result
-    # when it changed, so that the post-build step isn't retriggered by every configure
-    set(APPEX_PLIST_SRC "${PLUG_RESOURCES_DIR}/${project_name}-iOS-AUv3-Info.plist")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${APPEX_PLIST_SRC}")
-    file(READ "${APPEX_PLIST_SRC}" APPEX_PLIST)
-    string(REPLACE "$(PRODUCT_BUNDLE_IDENTIFIER)" "${APPEX_BUNDLE_ID}" APPEX_PLIST "${APPEX_PLIST}")
-    set(APPEX_PLIST_FILE "${CMAKE_CURRENT_BINARY_DIR}/${project_name}-iOS-AUv3-Info.plist")
-    set(APPEX_PLIST_EXISTING "")
-    if(EXISTS "${APPEX_PLIST_FILE}")
-      file(READ "${APPEX_PLIST_FILE}" APPEX_PLIST_EXISTING)
-    endif()
-    if(NOT APPEX_PLIST_EXISTING STREQUAL APPEX_PLIST)
-      file(WRITE "${APPEX_PLIST_FILE}" "${APPEX_PLIST}")
-    endif()
-
-    # Convert the .app to .appex and move it to its final location
+    # Keep the generated .app and its Info.plist intact for incremental builds.
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${bundle_plist}")
     add_custom_command(TARGET ${target} POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E copy "${AUV3_IOS_APPEX_PKGINFO_SRC}" "$<TARGET_BUNDLE_DIR:${target}>/PkgInfo"
-      COMMAND ${CMAKE_COMMAND} -E copy "${APPEX_PLIST_FILE}" "$<TARGET_BUNDLE_DIR:${target}>/Info.plist"
       COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_BINARY_DIR}/out/${APPEX_BUNDLE_NAME}"
-      COMMAND ${CMAKE_COMMAND} -E rename
+      COMMAND ${CMAKE_COMMAND} -E copy_directory
         "$<TARGET_BUNDLE_DIR:${target}>"
         "${CMAKE_BINARY_DIR}/out/${APPEX_BUNDLE_NAME}"
       COMMENT "Building ${APPEX_BUNDLE_NAME} (iOS)"

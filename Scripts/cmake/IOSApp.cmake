@@ -72,9 +72,10 @@ function(iplug_configure_iosapp target project_name)
     PROPERTIES COMPILE_FLAGS "-fobjc-arc"
   )
 
+  _iplug_ios_bundle_plist("${project_name}-iOS-Info.plist" "${bundle_id}" bundle_plist)
   set_target_properties(${target} PROPERTIES
     MACOSX_BUNDLE TRUE
-    MACOSX_BUNDLE_INFO_PLIST ${PLUG_RESOURCES_DIR}/${project_name}-iOS-Info.plist
+    MACOSX_BUNDLE_INFO_PLIST "${bundle_plist}"
     OUTPUT_NAME "${project_name}"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out"
     # iOS App Xcode attributes
@@ -93,58 +94,9 @@ function(iplug_configure_iosapp target project_name)
     COMMENT "Creating PkgInfo for ${project_name}.app (iOS)"
   )
 
-  # Compile storyboards
-  # Main storyboard
-  set(MAIN_STORYBOARD ${PLUG_RESOURCES_DIR}/${project_name}-iOS.storyboard)
-  if(EXISTS ${MAIN_STORYBOARD})
-    if(XCODE)
-      # Xcode handles storyboard compilation automatically
-      target_sources(${target} PRIVATE ${MAIN_STORYBOARD})
-      set_source_files_properties(${MAIN_STORYBOARD} PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources
-      )
-    else()
-      # For other generators, compile storyboard manually
-      set(MAIN_STORYBOARDC ${CMAKE_CURRENT_BINARY_DIR}/${project_name}-iOS.storyboardc)
-      add_custom_command(
-        OUTPUT ${MAIN_STORYBOARDC}
-        COMMAND ibtool --compile ${MAIN_STORYBOARDC} ${MAIN_STORYBOARD}
-          ${IPLUG2_IBTOOL_TARGET_DEVICES}
-        DEPENDS ${MAIN_STORYBOARD}
-        COMMENT "Compiling ${project_name}-iOS.storyboard"
-      )
-      target_sources(${target} PRIVATE ${MAIN_STORYBOARDC})
-      set_source_files_properties(${MAIN_STORYBOARDC} PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources
-      )
-    endif()
-  endif()
-
-  # Launch screen storyboard
-  set(LAUNCH_STORYBOARD ${PLUG_RESOURCES_DIR}/${project_name}-iOS-LaunchScreen.storyboard)
-  if(EXISTS ${LAUNCH_STORYBOARD})
-    if(XCODE)
-      target_sources(${target} PRIVATE ${LAUNCH_STORYBOARD})
-      set_source_files_properties(${LAUNCH_STORYBOARD} PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources
-      )
-    else()
-      set(LAUNCH_STORYBOARDC ${CMAKE_CURRENT_BINARY_DIR}/${project_name}-iOS-LaunchScreen.storyboardc)
-      add_custom_command(
-        OUTPUT ${LAUNCH_STORYBOARDC}
-        COMMAND ibtool --compile ${LAUNCH_STORYBOARDC} ${LAUNCH_STORYBOARD}
-          ${IPLUG2_IBTOOL_TARGET_DEVICES}
-        DEPENDS ${LAUNCH_STORYBOARD}
-        COMMENT "Compiling ${project_name}-iOS-LaunchScreen.storyboard"
-      )
-      target_sources(${target} PRIVATE ${LAUNCH_STORYBOARDC})
-      set_source_files_properties(${LAUNCH_STORYBOARDC} PROPERTIES
-        MACOSX_PACKAGE_LOCATION Resources
-      )
-    endif()
-  endif()
-
-  _iplug_ios_add_main_interface(${target} ${project_name})
+  _iplug_ios_add_storyboard(${target} "${project_name}-iOS")
+  _iplug_ios_add_storyboard(${target} "${project_name}-iOS-LaunchScreen")
+  _iplug_ios_add_storyboard(${target} "${project_name}-iOS-MainInterface")
 
   # Add asset catalog for app icons
   set(ASSET_CATALOG ${PLUG_RESOURCES_DIR}/Images.xcassets)

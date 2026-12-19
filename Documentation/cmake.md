@@ -225,6 +225,17 @@ cmake -G Xcode -DIPLUG2_DEBUG_HOST="/Applications/REAPER.app" ..
 
 ### iOS Options
 
+The iOS targets read `BUNDLE_DOMAIN`, `BUNDLE_MFR` and `BUNDLE_NAME` from the plugin's
+`config.h`. For a custom layout, set `IPLUG2_IOS_CONFIG_HEADER` before `iplug_add_plugin`
+to an absolute path or a path relative to the plugin source directory. This selects
+the header for bundle ID generation only. Use one double-quoted string literal per field such as
+`#define BUNDLE_MFR "MyCompany"`. Spaces are invalid. Missing or macro-composed fields
+use the legacy defaults (`com`, `AcmeInc`, project name) with a configure message.
+Reconfigure explicitly if Make misses a same-second header edit.
+
+`CMAKE_OSX_SYSROOT=iphonesimulator` selects the simulator automatically on a fresh
+configure. An explicit `IPLUG2_IOS_PLATFORM` takes precedence.
+
 ```bash
 # iOS Device
 cmake -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DIPLUG2_IOS_PLATFORM=OS ..
