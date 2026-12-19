@@ -29,8 +29,8 @@ function(iplug_configure_auv3appex target project_name)
     set(APPEX_OUTPUT_DIR "${CMAKE_BINARY_DIR}/out/appex-build")
   endif()
 
-  # The project's Info.plist holds the real bundle ID (prepare_resources-mac.py writes it from config.h).
-  # Xcode's build setting has to match it.
+  # Xcode's bundle ID build setting has to match the project's Info.plist, which is used as it is on disk.
+  # CMake doesn't update it from config.h: only the Xcode projects run prepare_resources-mac.py.
   set(APPEX_PLIST "${PLUG_RESOURCES_DIR}/${project_name}-macOS-AUv3-Info.plist")
   set(APPEX_BUNDLE_ID "com.AcmeInc.app.${project_name}.AUv3")
   if(EXISTS "${APPEX_PLIST}")
