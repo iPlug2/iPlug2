@@ -65,6 +65,9 @@ function(_iplug_codesign_bundle target dest_path label)
   endif()
 
   add_custom_command(TARGET ${target} POST_BUILD
+    # Nested code, such as an embedded AUv3, has to be signed first
+    COMMAND ${CMAKE_COMMAND} "-DDEPLOY_PATH=${dest_path}" "-DCODESIGN_IDENTITY=${IPLUG_CODESIGN_IDENTITY}"
+            "-DCODESIGN_TIMESTAMP=${timestamp_flag}" -P "${_IPLUG_DEPLOY_SCRIPT_DIR}/codesign_nested.cmake"
     COMMAND /usr/bin/codesign --force --sign "${IPLUG_CODESIGN_IDENTITY}" ${timestamp_flag}
             --generate-entitlement-der "${dest_path}"
     COMMENT "[iPlug2] Codesigning ${label} (${IPLUG_CODESIGN_IDENTITY})"
@@ -80,9 +83,13 @@ endfunction()
 # @param format  Plugin format: VST2, VST3, CLAP, AU, AAX, APP, REAPEREXT
 #------------------------------------------------------------------------
 function(iplug_get_default_deploy_path format)
-  # Check for user override first
-  if(NOT "${IPLUG_${format}_DEPLOY_PATH}" STREQUAL "")
-    set(IPLUG_DEPLOY_PATH_${format} "${IPLUG_${format}_DEPLOY_PATH}" PARENT_SCOPE)
+  # Check for user override first (AUv2 is overridden with IPLUG_AU_DEPLOY_PATH)
+  set(override_format ${format})
+  if(format STREQUAL "AUv2")
+    set(override_format AU)
+  endif()
+  if(NOT "${IPLUG_${override_format}_DEPLOY_PATH}" STREQUAL "")
+    set(IPLUG_DEPLOY_PATH_${format} "${IPLUG_${override_format}_DEPLOY_PATH}" PARENT_SCOPE)
     return()
   endif()
 
@@ -208,12 +215,20 @@ function(_iplug_copy_plugin target source_path dest_dir plugin_name is_bundle)
     set(sign_command COMMAND ${CMAKE_COMMAND} -DDEPLOY_PATH=${dest_path} -P ${_IPLUG_DEPLOY_CODESIGN_SCRIPT})
   endif()
 
+  # `cmake -E copy_directory` replaces the symlinks in an embedded framework with
+  # copies, which makes it an invalid bundle
+  if(APPLE)
+    set(copy_bundle cp -R)
+  else()
+    set(copy_bundle ${CMAKE_COMMAND} -E copy_directory)
+  endif()
+
   if(is_bundle)
     add_custom_command(TARGET ${target} POST_BUILD
       COMMAND ${CMAKE_COMMAND} -E echo "[iPlug2] Copying plugin: ${dest_path}"
       COMMAND ${CMAKE_COMMAND} -E make_directory "${dest_dir}"
       COMMAND ${CMAKE_COMMAND} -E rm -rf "${dest_path}"
-      COMMAND ${CMAKE_COMMAND} -E copy_directory "${source_path}" "${dest_path}"
+      COMMAND ${copy_bundle} "${source_path}" "${dest_path}"
       ${sign_command}
       COMMENT "[iPlug2] Deploying ${plugin_name} (copy)"
       VERBATIM

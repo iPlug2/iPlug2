@@ -109,6 +109,20 @@ function(iplug_embed_auv3_in_app app_target project_name)
       COMMENT "Embedding AUv3 (framework + appex) in ${project_name}.app"
     )
   else()
+    # POST_BUILD only runs after a link, so relink the app when anything it embeds changes: the
+    # binaries, the framework's Info.plist, and its bundle resources (which don't relink the framework)
+    set(framework_plist "${PLUG_RESOURCES_DIR}/${project_name}-macOS-AUv3Framework-Info.plist")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${framework_plist}")
+    set(embed_depends "$<TARGET_FILE:${appex_target}>" "$<TARGET_FILE:${framework_target}>" "${framework_plist}")
+    get_target_property(framework_sources ${framework_target} SOURCES)
+    foreach(source IN LISTS framework_sources)
+      get_source_file_property(package_location "${source}" MACOSX_PACKAGE_LOCATION)
+      if(package_location)
+        get_filename_component(source "${source}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        list(APPEND embed_depends "${source}")
+      endif()
+    endforeach()
+    set_property(TARGET ${app_target} APPEND PROPERTY LINK_DEPENDS ${embed_depends})
     add_custom_command(TARGET ${app_target} POST_BUILD
       # Copy framework to App/Contents/Frameworks/ (preserving symlinks)
       COMMAND ${CMAKE_COMMAND} -E make_directory
