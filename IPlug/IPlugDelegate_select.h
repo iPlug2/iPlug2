@@ -21,6 +21,9 @@
 #elif defined WEBVIEW_EDITOR_DELEGATE
   #include "IPlugWebViewEditorDelegate.h"
   using EDITOR_DELEGATE_CLASS = iplug::WebViewEditorDelegate;
+#elif defined MGFX_EDITOR_DELEGATE
+  #include "Extras/MGFX/IPlugMGFXEditorDelegate.h"
+  using EDITOR_DELEGATE_CLASS = iplug::MGFXEditorDelegate;
 #elif defined NO_IGRAPHICS
   #include "IPlugEditorDelegate.h"
   using EDITOR_DELEGATE_CLASS = iplug::IEditorDelegate;

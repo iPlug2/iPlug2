@@ -23,6 +23,7 @@ The following examples are more specialized:
 
 * **IPlugCocoaUI** : An iOS/macOS project using AppKit/UIKit for the user interface 
 * **IPlugSwiftUI** : An iOS/macOS only project using SwiftUI for the user interface 
+* **IPlugMGFX** : An iOS/macOS project using MGFX for the user interface, with WebGPU graphics. Requires `MGFX.xcframework`, which is not included
 * **IPlugWebUI** : An example showing how UI can written in HTML/CSS/JS, using a platform web view
 * **IPlugP5js** : Another platform web view project this time using p5js to render using WebGL
 * **IPlugSvelteUI** : An example showing how to use [Svelte](https://svelte.dev/) to build the UI.
