@@ -28,22 +28,10 @@
 
 #include "AAX_Push8ByteStructAlignment.h"
 
-// CMake handles linking via target_link_libraries, so skip pragma lib references
-#if defined OS_WIN && !defined IPLUG2_CMAKE_BUILD
-  #if defined _DEBUG
-    #if defined ARCH_64BIT
-      #pragma comment(lib, "AAXLibrary_x64_D.lib")
-    #else
-      #pragma comment(lib, "AAXLibrary_D.lib")
-    #endif
-  #else
-  #if defined ARCH_64BIT
-    #pragma comment(lib, "AAXLibrary_x64.lib")
-  #else
-    #pragma comment(lib, "AAXLibrary.lib")
-  #endif
-  #endif
-#endif
+// NOTE: the AAX SDK's AAXLibrary static library is linked by the build system:
+// - CMake: via target_link_libraries (see Scripts/cmake/AAX.cmake)
+// - Visual Studio projects: via $(AAX_LIBS) in common-win.props, which also builds the
+//   library from the SDK sources using IPlug/AAX/IPlugAAXLibrary.vcxproj
 
 BEGIN_IPLUG_NAMESPACE
 
