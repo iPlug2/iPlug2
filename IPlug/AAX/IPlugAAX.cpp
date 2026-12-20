@@ -448,22 +448,29 @@ AAX_Result IPlugAAX::GetChunkSize(AAX_CTypeID chunkID, uint32_t* pSize) const
 {
   TRACE
     
+  *pSize = 0;
+
   if (chunkID == GetUniqueID())
   {
-    IByteChunk chunk;
+    // The host may call the chunk methods on a non-main thread, see AAX_eProperty_RequiresChunkCallsOnMainThread
+    WDL_MutexLock lock(&mChunkMutex);
+
+    // Keep the serialized state, so that the following call to GetChunk() provides exactly the
+    // number of bytes reported here, even if the state changes in between the two calls
+    mChunkCache.Clear();
+    mChunkCacheValid = false;
     
     //IByteChunk::InitChunkWithIPlugVer(&IPlugChunk);
     
-    if (SerializeState(chunk))
-    {
-      *pSize = chunk.Size();
-    }
+    mChunkCacheValid = SerializeState(mChunkCache);
+    
+    if (mChunkCacheValid)
+      *pSize = mChunkCache.Size();
     
     return AAX_SUCCESS;
   }
   else 
   {
-    *pSize = 0;
     return AAX_ERROR_INVALID_CHUNK_ID;
   }
 }
@@ -474,16 +481,31 @@ AAX_Result IPlugAAX::GetChunk(AAX_CTypeID chunkID, AAX_SPlugInChunk* pChunk) con
 
   if (chunkID == GetUniqueID())
   {
-    IByteChunk chunk;
-    
+    WDL_MutexLock lock(&mChunkMutex);
+
     //IByteChunk::InitChunkWithIPlugVer(&IPlugChunk); // TODO: IPlugVer should be in chunk!
-    
-    if (SerializeState(chunk))
+
+    // Use the state that was serialized in the preceding call to GetChunkSize(), if there was one
+    if (!mChunkCacheValid)
     {
-      pChunk->fSize = chunk.Size();
-      memcpy(pChunk->fData, chunk.GetData(), chunk.Size());
-      return AAX_SUCCESS;
+      mChunkCache.Clear();
+      
+      mChunkCacheValid = SerializeState(mChunkCache);
     }
+    
+    const bool serializedOK = mChunkCacheValid;
+    
+    if (serializedOK)
+    {
+      pChunk->fSize = mChunkCache.Size();
+      memcpy(pChunk->fData, mChunkCache.GetData(), mChunkCache.Size());
+    }
+    
+    mChunkCache.Clear();
+    mChunkCacheValid = false;
+    
+    if (serializedOK)
+      return AAX_SUCCESS;
   }
   
   return AAX_ERROR_INVALID_CHUNK_ID;
@@ -492,7 +514,9 @@ AAX_Result IPlugAAX::GetChunk(AAX_CTypeID chunkID, AAX_SPlugInChunk* pChunk) con
 AAX_Result IPlugAAX::SetChunk(AAX_CTypeID chunkID, const AAX_SPlugInChunk* pChunk)
 {
   TRACE
-  // TODO: UI thread only?
+  
+  // AAX_eProperty_RequiresChunkCallsOnMainThread is set in GetEffectDescriptions(), so hosts that support
+  // that property call this on the main thread. Other hosts may call it on a non-main thread.
   
   if (chunkID == GetUniqueID())
   {    
@@ -500,7 +524,14 @@ AAX_Result IPlugAAX::SetChunk(AAX_CTypeID chunkID, const AAX_SPlugInChunk* pChun
     chunk.PutBytes(pChunk->fData, pChunk->fSize);
     int pos = 0;
     //IByteChunk::GetIPlugVerFromChunk(chunk, pos); // TODO: IPlugVer should be in chunk!
-    pos = UnserializeState(chunk, pos);
+    
+    {
+      // Only held while unserializing, not while calling back into the host below
+      WDL_MutexLock lock(&mChunkMutex);
+      ENTER_PARAMS_MUTEX
+      pos = UnserializeState(chunk, pos);
+      LEAVE_PARAMS_MUTEX
+    }
     
     for (int i = 0; i< NParams(); i++)
       SetParameterNormalizedValue(mParamIDs.Get(i)->Get(), GetParam(i)->GetNormalized());
@@ -524,6 +555,8 @@ AAX_Result IPlugAAX::CompareActiveChunk(const AAX_SPlugInChunk* pChunk, AAX_CBoo
     return AAX_SUCCESS;
   }
 
+  WDL_MutexLock lock(&mChunkMutex);
+  
   *pIsEqual = CompareState((const unsigned char*) pChunk->fData, 0);
     
   return AAX_SUCCESS;
