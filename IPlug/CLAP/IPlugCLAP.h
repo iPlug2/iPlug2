@@ -178,6 +178,10 @@ private:
 
   // clap_plugin_gui_cocoa/win32
   bool guiIsApiSupported(const char* api, bool isFloating) noexcept override;
+#if defined OS_LINUX && !defined NO_IGRAPHICS
+  bool guiSetTransient(const clap_window* pWindow) noexcept override;
+  void guiSuggestTitle(const char* title) noexcept override;
+#endif
   bool guiSetParent(const clap_window* pWindow) noexcept override;
   
   // Helper to attach GUI Windows
@@ -200,6 +204,7 @@ private:
   void onPosixFd(int fd, clap_posix_fd_flags_t flags) noexcept override;
   bool RegisterLinuxHostCallbacks() noexcept;
   void UnregisterLinuxHostCallbacks() noexcept;
+  void ApplyX11FloatingHints() noexcept;
   void CheckLinuxGuiClosed() noexcept;
   clap_id mLinuxTimerId = CLAP_INVALID_ID;
   int mLinuxFd = -1;
@@ -240,6 +245,13 @@ private:
   
   void* mWindow = nullptr;
   bool mGUIOpen = false;
+#if defined OS_LINUX && !defined NO_IGRAPHICS
+  bool mX11Floating = false;
+  bool mX11FloatingHidden = false;
+  bool mX11FloatingClosed = false;
+  uintptr_t mX11TransientParent = 0;
+  WDL_String mX11Title;
+#endif
 };
 
 IPlugCLAP* MakePlug(const InstanceInfo& info);
