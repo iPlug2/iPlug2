@@ -2133,7 +2133,11 @@ void IGraphicsWin::StopVBlankThread()
   if (mVBlankThread != INVALID_HANDLE_VALUE)
   {
     mVBlankShutdown = true;
-    ::WaitForSingleObject(mVBlankThread, 10000);
+    if (mVBlankThread)
+    {
+      ::WaitForSingleObject(mVBlankThread, 10000);
+      ::CloseHandle(mVBlankThread);
+    }
     mVBlankThread = INVALID_HANDLE_VALUE;
     mVBlankWindow = 0;
   }
