@@ -49,6 +49,12 @@
   #if defined IGRAPHICS_NANOVG
     #include "IGraphicsNanoVG.h"
     #define IGRAPHICS_DRAW_CLASS_TYPE IGraphicsNanoVG
+  #elif defined IGRAPHICS_D2D
+    #if !defined OS_WIN || defined IGRAPHICS_GL
+      #error Direct2D requires Windows and cannot be combined with OpenGL
+    #endif
+    #include "IGraphicsD2D.h"
+    #define IGRAPHICS_DRAW_CLASS_TYPE IGraphicsD2D
   #elif defined IGRAPHICS_SKIA
     #include "IGraphicsSkia.h"
     #define IGRAPHICS_DRAW_CLASS_TYPE IGraphicsSkia

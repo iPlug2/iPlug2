@@ -2178,6 +2178,8 @@ IBitmap IGraphics::LoadBitmap(const char* name, int nStates, bool framesAreHoriz
 
     // Protection from searching for non-existent bitmaps (e.g. typos in config.h or .rc)
     assert(pAPIBitmap && "Bitmap not found");
+    if (!pAPIBitmap)
+      return IBitmap();
 
     // Scale or retain if needed (N.B. - scaling retains in the cache)
     if (pAPIBitmap->GetScale() != targetScale)
@@ -2229,6 +2231,8 @@ IBitmap IGraphics::LoadBitmap(const char *name, const void *pData, int dataSize,
     // Protection from searching for non-existent bitmaps (e.g. typos in config.h or .rc)
     // Also protects from invalid bitmap data.
     assert(pAPIBitmap && "Bitmap not found");
+    if (!pAPIBitmap)
+      return IBitmap();
 
     // Scale or retain if needed (N.B. - scaling retains in the cache)
     if (pAPIBitmap->GetScale() != targetScale)
