@@ -270,9 +270,11 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
   self.layer.contentsScale = scale;
   self.contentScaleFactor = scale;
   
+#if !defined IGRAPHICS_COREGRAPHICS
   CAMetalLayer* mtlLayer = (CAMetalLayer*) self.layer;
   mtlLayer.framebufferOnly = YES;
   mtlLayer.device = MTLCreateSystemDefaultDevice();
+#endif
 
 #if defined IGRAPHICS_GL
   EGLDisplay display = eglGetPlatformDisplay(EGLenum(EGL_PLATFORM_ANGLE_ANGLE), 0, 0);
@@ -363,12 +365,14 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
   [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
   [self.layer setFrame:frame];
   
+#if !defined IGRAPHICS_COREGRAPHICS
   // CAMetalLayer is correct for both Metal and GLES - ANGLE uses Metal backend on iOS
   CAMetalLayer* mtlLayer = (CAMetalLayer*) self.layer;
   CGSize drawableSize = self.bounds.size;
   drawableSize.width *= scale;
   drawableSize.height *= scale;
   mtlLayer.drawableSize = drawableSize;
+#endif
   
   [CATransaction commit];
 }
@@ -446,7 +450,11 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
 
 + (Class) layerClass
 {
+#if defined IGRAPHICS_COREGRAPHICS
+  return CALayer.class;
+#else
   return CAMetalLayer.class;
+#endif
 }
 
 - (void) didMoveToSuperview
@@ -491,7 +499,7 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
 }
 #endif
 
-- (void) drawRect:(CGRect)rect
+- (void) render
 {
   IRECTList rects;
   
@@ -509,12 +517,20 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
   }
 }
 
+#if !defined IGRAPHICS_COREGRAPHICS
+// N.B. UIKit gives views that implement this a backing store, which would replace the layer contents set by IGraphicsCoreGraphics
+- (void) drawRect:(CGRect)rect
+{
+  [self render];
+}
+#endif
+
 - (void) redraw:(CADisplayLink*) displayLink
 {
 #ifdef IGRAPHICS_CPU
   [self setNeedsDisplay];
 #else
-  [self drawRect:CGRect()];
+  [self render];
 #endif
 }
 

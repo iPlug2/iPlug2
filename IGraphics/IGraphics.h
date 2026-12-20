@@ -31,8 +31,11 @@
  */
 
 #ifndef NO_IGRAPHICS
-#if defined(IGRAPHICS_NANOVG) + defined(IGRAPHICS_SKIA) != 1
+#if defined(IGRAPHICS_NANOVG) + defined(IGRAPHICS_SKIA) + defined(IGRAPHICS_COREGRAPHICS) != 1
 #error Either NO_IGRAPHICS or one and only one choice of graphics library must be defined!
+#endif
+#if defined(IGRAPHICS_COREGRAPHICS) && !defined(__APPLE__)
+#error IGRAPHICS_COREGRAPHICS is only available on macOS and iOS
 #endif
 #endif
 

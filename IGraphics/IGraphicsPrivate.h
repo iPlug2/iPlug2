@@ -63,6 +63,14 @@
     sk_sp<SkSurface> mSurface;
   };
   #define BITMAP_DATA_TYPE SkiaDrawable*
+#elif defined IGRAPHICS_COREGRAPHICS
+  #include <CoreGraphics/CoreGraphics.h>
+  struct CoreGraphicsDrawable
+  {
+    CGImageRef mImage = nullptr; // for bitmaps that can be drawn to, a snapshot made when it is needed
+    CGContextRef mContext = nullptr; // only for bitmaps that can be drawn to
+  };
+  #define BITMAP_DATA_TYPE CoreGraphicsDrawable*
 #else // NO_IGRAPHICS
   #define BITMAP_DATA_TYPE void*;
 #endif
