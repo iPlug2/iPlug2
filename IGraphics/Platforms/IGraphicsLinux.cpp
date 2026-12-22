@@ -3218,6 +3218,11 @@ void IGraphicsLinux::OnDisplayTimer()
   const bool dirty = IsDirty(rects);
   if (mNeedsRedraw || dirty)
   {
+    // Like the macOS and Windows backends, clear the dirty flags now that they are collected, otherwise every
+    // control that was ever marked dirty is redrawn on every display tick.
+    if (dirty)
+      SetAllControlsClean();
+
     if (mNeedsRedraw)
     {
       // Full redraw (e.g. from Expose)
