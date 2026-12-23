@@ -2258,7 +2258,7 @@ struct IPattern
     return pattern;
   }
 
-  /** Create a sweep gradient IPattern (SKIA only)
+  /** Create a sweep gradient IPattern (Skia and Blend2D)
    * @param x1 The x position of the centre 
    * @param y1 The y position of the centre 
    * @param stops An initializer list of IColorStops for the stops

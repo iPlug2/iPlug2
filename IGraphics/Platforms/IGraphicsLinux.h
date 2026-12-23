@@ -145,8 +145,12 @@ protected:
   void CreatePlatformTextEntry(int paramIdx, const IText& text, const IRECT& bounds, int length, const char* str) override;
 
 private:
-#if defined IGRAPHICS_SKIA && defined IGRAPHICS_CPU
+#if defined IGRAPHICS_CPU
+#ifdef IGRAPHICS_BLEND2D
+  void PresentCPUFrame(const BLImage& pixels) override;
+#else
   void PresentCPUFrame(const SkPixmap& pixels) override;
+#endif
   void DestroyCPUImage();
   XImage* mCPUImage = nullptr;
   GC mCPUGC = nullptr;

@@ -50,6 +50,9 @@
 
 #if defined IGRAPHICS_NANOVG
   #define BITMAP_DATA_TYPE int;
+#elif defined IGRAPHICS_BLEND2D
+  class BLImage;
+  #define BITMAP_DATA_TYPE BLImage*
 #elif defined IGRAPHICS_SKIA
   #pragma warning( push )
   #pragma warning( disable : 4244 )

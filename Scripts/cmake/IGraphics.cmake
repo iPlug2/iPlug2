@@ -582,16 +582,37 @@ endif()
 # These can be overridden by setting IGRAPHICS_BACKEND and/or IGRAPHICS_RENDERER
 # BEFORE including iPlug2.cmake or calling find_package(iPlug2)
 
-# Backend selection (NANOVG or SKIA)
+# Backend selection
 if(NOT DEFINED IGRAPHICS_BACKEND)
   set(IGRAPHICS_BACKEND "NANOVG" CACHE STRING "IGraphics drawing backend")
-  set_property(CACHE IGRAPHICS_BACKEND PROPERTY STRINGS "NANOVG" "SKIA")
+  set_property(CACHE IGRAPHICS_BACKEND PROPERTY STRINGS "NANOVG" "SKIA" "BLEND2D")
 endif()
 
 # Renderer selection with platform-aware defaults
 # NANOVG supports: GL2, GL3, METAL (Metal is macOS/iOS only)
 # SKIA supports: GL3, METAL, CPU
-if(NOT DEFINED IGRAPHICS_RENDERER)
+# Blend2D rasterizes on the CPU and can present through Metal on Apple platforms.
+if(IGRAPHICS_BACKEND STREQUAL "BLEND2D")
+  if(NOT APPLE OR NOT IGRAPHICS_RENDERER STREQUAL "METAL")
+    set(IGRAPHICS_RENDERER "CPU")
+  endif()
+  if(EMSCRIPTEN)
+    message(FATAL_ERROR "The Blend2D backend requires a native platform. Use NANOVG for web targets.")
+  endif()
+  if(NOT TARGET iPlug2::IGraphics::Blend2D::CPU)
+    include(${CMAKE_CURRENT_LIST_DIR}/Blend2D.cmake)
+    add_library(iPlug2::IGraphics::Blend2D::CPU INTERFACE IMPORTED)
+    target_compile_definitions(iPlug2::IGraphics::Blend2D::CPU INTERFACE IGRAPHICS_CPU)
+    target_link_libraries(iPlug2::IGraphics::Blend2D::CPU INTERFACE
+      iPlug2::IGraphics iPlug2::Blend2D)
+    if(APPLE)
+      add_library(iPlug2::IGraphics::Blend2D::Metal INTERFACE IMPORTED)
+      target_compile_definitions(iPlug2::IGraphics::Blend2D::Metal INTERFACE IGRAPHICS_METAL)
+      target_link_libraries(iPlug2::IGraphics::Blend2D::Metal INTERFACE
+        iPlug2::IGraphics iPlug2::Blend2D "-framework Metal" "-framework MetalKit")
+    endif()
+  endif()
+elseif(NOT DEFINED IGRAPHICS_RENDERER)
   if(WIN32)
     set(DEFAULT_RENDERER "GL2")
   elseif(APPLE OR IOS)
@@ -609,7 +630,13 @@ endif()
 
 # Construct IGRAPHICS_LIB target based on selections
 if(NOT DEFINED IGRAPHICS_LIB)
-  if(IGRAPHICS_BACKEND STREQUAL "SKIA")
+  if(IGRAPHICS_BACKEND STREQUAL "BLEND2D")
+    if(IGRAPHICS_RENDERER STREQUAL "METAL")
+      set(IGRAPHICS_LIB iPlug2::IGraphics::Blend2D::Metal)
+    else()
+      set(IGRAPHICS_LIB iPlug2::IGraphics::Blend2D::CPU)
+    endif()
+  elseif(IGRAPHICS_BACKEND STREQUAL "SKIA")
     if(IGRAPHICS_RENDERER STREQUAL "CPU")
       set(IGRAPHICS_LIB iPlug2::IGraphics::Skia::CPU)
     elseif(IGRAPHICS_RENDERER STREQUAL "GL3")

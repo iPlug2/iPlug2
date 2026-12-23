@@ -17,7 +17,7 @@
 
 #include "IControl.h"
 
-/** Control to test obtaining a drawing API (NanoVG, Skia, Canvas) context and using that API within an IControl
+/** Control to test obtaining a drawing API context and using that API within an IControl
  *   @ingroup TestControls */
 class TestDrawContextControl : public IControl
 {
@@ -56,6 +56,12 @@ public:
     canvas->rotate(30);
     canvas->translate(-r1.MW(), -r1.MH());
     canvas->drawRect(rect, paint);
+#elif defined IGRAPHICS_BLEND2D
+    auto* pContext = static_cast<BLContext*>(g.GetDrawContext());
+    pContext->save();
+    pContext->rotate(DegToRad(30.), r1.MW(), r1.MH());
+    pContext->fill_rect(r1.L, r1.T, r1.W(), r1.H(), BLRgba32(255, 0, 0));
+    pContext->restore();
 #else
     g.DrawText(mText, "UNSUPPORTED", mRECT);
 #endif

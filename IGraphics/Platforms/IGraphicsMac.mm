@@ -763,6 +763,8 @@ void IGraphicsMac::DeactivateGLContext()
   #include "IGraphicsNanoVG.cpp"
 #elif defined IGRAPHICS_SKIA
   #include "IGraphicsSkia.cpp"
+#elif defined IGRAPHICS_BLEND2D
+  #include "IGraphicsBlend2D.cpp"
 #else
   #error Either NO_IGRAPHICS or one and only one choice of graphics library must be defined!
 #endif
