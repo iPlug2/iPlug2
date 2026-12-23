@@ -64,7 +64,7 @@ IGraphicsIOS::IGraphicsIOS(IGEditorDelegate& dlg, int w, int h, int fps, float s
 : IGRAPHICS_DRAW_CLASS(dlg, w, h, fps, scale)
 {
  
-#if defined IGRAPHICS_METAL && !defined IGRAPHICS_SKIA
+#if defined IGRAPHICS_METAL && defined IGRAPHICS_NANOVG
   if(!gTextureMap.size())
   {
     NSBundle* pBundle = [NSBundle mainBundle];
@@ -406,6 +406,8 @@ void IGraphicsIOS::DeactivateGLContext()
   #include "IGraphicsNanoVG.cpp"
 #elif defined IGRAPHICS_SKIA
   #include "IGraphicsSkia.cpp"
+#elif defined IGRAPHICS_BLEND2D
+  #include "IGraphicsBlend2D.cpp"
 #else
   #error Either NO_IGRAPHICS or one and only one choice of graphics library must be defined!
 #endif

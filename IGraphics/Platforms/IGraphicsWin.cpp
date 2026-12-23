@@ -640,7 +640,9 @@ LRESULT CALLBACK IGraphicsWin::WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARA
         {
           ScopedGLContext scopedGLCtx {pGraphics};
           pGraphics->Draw(rects);
+#ifdef IGRAPHICS_GL
           SwapBuffers((HDC) pGraphics->GetPlatformContext());
+#endif
         }
 
 #if defined IGRAPHICS_GL || IGRAPHICS_D2D
@@ -2306,7 +2308,9 @@ void IGraphicsWin::VBlankNotify()
 }
 
 #ifndef NO_IGRAPHICS
-#if defined IGRAPHICS_SKIA
+#if defined IGRAPHICS_BLEND2D
+  #include "IGraphicsBlend2D.cpp"
+#elif defined IGRAPHICS_SKIA
   #include "IGraphicsSkia.cpp"
   #ifdef IGRAPHICS_GL
     #include "glad.c"

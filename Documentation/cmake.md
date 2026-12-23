@@ -275,7 +275,7 @@ iPlug2 provides `${IGRAPHICS_LIB}` which is set based on cache variables, allowi
 
 | Variable | Options | Default |
 |----------|---------|---------|
-| `IGRAPHICS_BACKEND` | `NANOVG`, `SKIA` | `NANOVG` |
+| `IGRAPHICS_BACKEND` | `NANOVG`, `SKIA`, `BLEND2D` | `NANOVG` |
 | `IGRAPHICS_RENDERER` | `GL2`, `GL3`, `METAL`, `CPU` | `GL2` (Windows), `METAL` (macOS/iOS) |
 
 ### Configure at Build Time
@@ -303,7 +303,61 @@ iPlug2::IGraphics::NanoVG::Metal # Metal (macOS/iOS)
 iPlug2::IGraphics::Skia::GL3     # OpenGL 3
 iPlug2::IGraphics::Skia::Metal   # Metal (macOS/iOS)
 iPlug2::IGraphics::Skia::CPU     # Software rendering
+
+# Blend2D (enabled with IGRAPHICS_BACKEND=BLEND2D)
+iPlug2::IGraphics::Blend2D::CPU
+iPlug2::IGraphics::Blend2D::Metal # macOS/iOS
 ```
+
+### Blend2D
+
+[Blend2D](https://github.com/blend2d/blend2d) rasterizes on the CPU. The
+`CPU` renderer presents through Core Graphics on macOS and iOS, GDI on Windows
+and X11 on Linux. Web builds use NanoVG.
+
+On macOS and iOS, add `-DIGRAPHICS_RENDERER=METAL` to present through a
+`CAMetalLayer`. Blend2D draws dirty regions directly into a persistent shared
+Metal buffer. A GPU blit copies the full image to each drawable. The next
+frame waits for any outstanding copy before reusing the buffer. Use
+`-DIGRAPHICS_RENDERER=CPU` to select Core Graphics explicitly when a preset
+or an existing build directory selects Metal.
+
+To build the graphics test app from the repository root, use CMake 3.24 or
+newer with a C++20 compiler.
+
+```bash
+cmake -S Tests/IGraphicsTest -B build/blend2d -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DIGRAPHICS_BACKEND=BLEND2D -DIPLUG_DEPLOY_PLUGINS=OFF
+cmake --build build/blend2d --target IGraphicsTest-app
+```
+
+The first configure fetches a pinned, checksum-verified source archive and
+builds Blend2D statically. For offline builds, pass
+`-DFETCHCONTENT_SOURCE_DIR_BLEND2D=/absolute/path/to/blend2d` with the
+revision in [Blend2D.cmake](../Scripts/cmake/Blend2D.cmake). A parent project
+can also supply a compatible `blend2d::blend2d` target before loading iPlug2.
+
+The default build disables JIT compilation so plug-ins can run in hosts that
+restrict executable memory. IGraphics handles dashed paths and the additional
+Porter-Duff operations in software. For a host that allows JIT compilation,
+you can pass `-DBLEND2D_NO_JIT=OFF -DASMJIT_DIR=/absolute/path/to/asmjit`
+with a compatible AsmJit checkout.
+
+For a native project outside CMake, define `IGRAPHICS_BLEND2D` and one of
+`IGRAPHICS_CPU` or `IGRAPHICS_METAL`. Remove other renderer and backend
+definitions, add the directory containing `blend2d/blend2d.h` to your includes
+and link Blend2D. For Metal, also link Metal, MetalKit and QuartzCore.
+Define `BL_STATIC` when linking its static library. The platform translation
+unit includes `IGraphicsBlend2D.cpp` directly. Custom controls can cast
+`GetDrawContext()` to `BLContext*` during drawing. Save and restore the
+context around custom drawing, as in
+[TestDrawContextControl](../IGraphics/Controls/Test/TestDrawContextControl.h).
+
+To run the offscreen rendering tests, configure `Tests/Automated` with
+`-DIGRAPHICS_BACKEND=BLEND2D`, build `IGraphicsBlend2DTests` and run
+`ctest --test-dir <build-directory> -R IGraphicsBlend2DTests --output-on-failure`.
+On a Mac with a GPU, configure the tests with `-DIGRAPHICS_RENDERER=METAL`
+to check drawable readback across partial updates and scale changes.
 
 ## Project Structure
 

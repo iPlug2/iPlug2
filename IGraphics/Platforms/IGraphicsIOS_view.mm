@@ -270,9 +270,11 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
   self.layer.contentsScale = scale;
   self.contentScaleFactor = scale;
   
+#ifndef IGRAPHICS_CPU
   CAMetalLayer* mtlLayer = (CAMetalLayer*) self.layer;
   mtlLayer.framebufferOnly = YES;
   mtlLayer.device = MTLCreateSystemDefaultDevice();
+#endif
 
 #if defined IGRAPHICS_GL
   EGLDisplay display = eglGetPlatformDisplay(EGLenum(EGL_PLATFORM_ANGLE_ANGLE), 0, 0);
@@ -363,12 +365,16 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
   [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
   [self.layer setFrame:frame];
   
+#ifdef IGRAPHICS_CPU
+  self.contentScaleFactor = scale;
+#else
   // CAMetalLayer is correct for both Metal and GLES - ANGLE uses Metal backend on iOS
   CAMetalLayer* mtlLayer = (CAMetalLayer*) self.layer;
   CGSize drawableSize = self.bounds.size;
   drawableSize.width *= scale;
   drawableSize.height *= scale;
   mtlLayer.drawableSize = drawableSize;
+#endif
   
   [CATransaction commit];
 }
@@ -444,10 +450,12 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
   [self onTouchEvent:ETouchEvent::Cancelled withTouches:touches withEvent:event];
 }
 
+#ifndef IGRAPHICS_CPU
 + (Class) layerClass
 {
   return CAMetalLayer.class;
 }
+#endif
 
 - (void) didMoveToSuperview
 {
@@ -500,19 +508,32 @@ id IGraphicsAccessibilityIOS::HitTest(CGPoint point)
     mGraphics->SetPlatformContext(UIGraphicsGetCurrentContext());
     IGraphics::ScopedGLContext scopedGLContext{mGraphics};
 
+#ifdef IGRAPHICS_CPU
+    const float scale = mGraphics->GetDrawScale();
+    rects.Add(IRECT(CGRectGetMinX(rect) / scale, CGRectGetMinY(rect) / scale,
+                    CGRectGetMaxX(rect) / scale, CGRectGetMaxY(rect) / scale));
+    mGraphics->Draw(rects);
+    mGraphics->SetPlatformContext(nullptr);
+#else
     if (mGraphics->IsDirty(rects))
     {
       mGraphics->SetAllControlsClean();
       mGraphics->Draw(rects);
     }
     [self swapBuffers];
+#endif
   }
 }
 
 - (void) redraw:(CADisplayLink*) displayLink
 {
 #ifdef IGRAPHICS_CPU
-  [self setNeedsDisplay];
+  IRECTList rects;
+  if (mGraphics && mGraphics->IsDirty(rects))
+  {
+    mGraphics->SetAllControlsClean();
+    [self setNeedsDisplayInRect:ToCGRect(mGraphics, rects.Bounds())];
+  }
 #else
   [self drawRect:CGRect()];
 #endif

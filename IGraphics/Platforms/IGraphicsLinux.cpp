@@ -1315,7 +1315,7 @@ void IGraphicsLinux::CloseWindow()
     mBlankCursor = 0;
   }
 
-#if defined IGRAPHICS_SKIA && defined IGRAPHICS_CPU
+#if defined IGRAPHICS_CPU
   DestroyCPUImage();
   if (mCPUGC)
   {
@@ -1472,7 +1472,7 @@ void IGraphicsLinux::SetScreenScaleFromHost(float scale)
   SetScreenScale(scale);
 }
 
-#if defined IGRAPHICS_SKIA && defined IGRAPHICS_CPU
+#if defined IGRAPHICS_CPU
 void IGraphicsLinux::DestroyCPUImage()
 {
   if (mCPUImage)
@@ -1483,7 +1483,11 @@ void IGraphicsLinux::DestroyCPUImage()
   }
 }
 
+#ifdef IGRAPHICS_BLEND2D
+void IGraphicsLinux::PresentCPUFrame(const BLImage& pixels)
+#else
 void IGraphicsLinux::PresentCPUFrame(const SkPixmap& pixels)
+#endif
 {
   if (!mDisplay || !mPlugWnd || pixels.width() <= 0 || pixels.height() <= 0)
     return;
@@ -1514,16 +1518,28 @@ void IGraphicsLinux::PresentCPUFrame(const SkPixmap& pixels)
     }
   }
 
+#ifdef IGRAPHICS_BLEND2D
+  BLImageData data;
+  if (pixels.get_data(&data) != BL_SUCCESS)
+    return;
+  const auto row = [&data](int y) {
+    return reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(data.pixel_data) + y * data.stride);
+  };
+#endif
   // The usual X11 visual is 24-bit RGB in a 32-bit little-endian pixel.
-  // Ask Skia for an explicit format instead of assuming its native N32 order.
   if (mCPUImage->bits_per_pixel == 32 && mCPUImage->byte_order == LSBFirst &&
       mCPUImage->red_mask == 0xff0000 && mCPUImage->green_mask == 0xff00 &&
       mCPUImage->blue_mask == 0xff && mCPUImage->depth == 24)
   {
+#ifdef IGRAPHICS_BLEND2D
+    for (int y = 0; y < pixels.height(); ++y)
+      memcpy(mCPUImage->data + y * mCPUImage->bytes_per_line, row(y), pixels.width() * 4);
+#else
     const auto info = SkImageInfo::Make(pixels.width(), pixels.height(),
                                       kBGRA_8888_SkColorType, kPremul_SkAlphaType);
     if (!pixels.readPixels(info, mCPUImage->data, mCPUImage->bytes_per_line))
       return;
+#endif
   }
   else
   {
@@ -1544,12 +1560,19 @@ void IGraphicsLinux::PresentCPUFrame(const SkPixmap& pixels)
     {
       for (int x = 0; x < pixels.width(); ++x)
       {
+#ifdef IGRAPHICS_BLEND2D
+        const uint32_t color = row(y)[x];
+        const unsigned long rgb = channel((color >> 16) & 255, mCPUImage->red_mask) |
+                                  channel((color >> 8) & 255, mCPUImage->green_mask) |
+                                  channel(color & 255, mCPUImage->blue_mask);
+#else
         const SkColor color = pixels.getColor(x, y);
         const unsigned alpha = SkColorGetA(color);
         const auto premul = [alpha](unsigned value) { return (value * alpha + 127) / 255; };
         const unsigned long rgb = channel(premul(SkColorGetR(color)), mCPUImage->red_mask) |
                                   channel(premul(SkColorGetG(color)), mCPUImage->green_mask) |
                                   channel(premul(SkColorGetB(color)), mCPUImage->blue_mask);
+#endif
         // A depth-32 X11 window may be composited; present an opaque UI.
         const unsigned long opaque = mCPUImage->depth == 32 ?
           (0xffffffffUL & ~(mCPUImage->red_mask | mCPUImage->green_mask | mCPUImage->blue_mask)) : 0;
@@ -3240,7 +3263,9 @@ void IGraphicsLinux::OnDisplayTimer()
     #include "IGraphicsNanoVG.cpp"
   #elif defined IGRAPHICS_SKIA
     #include "IGraphicsSkia.cpp"
+  #elif defined IGRAPHICS_BLEND2D
+    #include "IGraphicsBlend2D.cpp"
   #else
-    #error "Either NO_IGRAPHICS or a drawing backend (IGRAPHICS_NANOVG, IGRAPHICS_SKIA) must be defined"
+    #error "Either NO_IGRAPHICS or a drawing backend must be defined"
   #endif
 #endif

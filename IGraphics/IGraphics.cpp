@@ -2177,7 +2177,9 @@ IBitmap IGraphics::LoadBitmap(const char* name, int nStates, bool framesAreHoriz
     }
 
     // Protection from searching for non-existent bitmaps (e.g. typos in config.h or .rc)
-    assert(pAPIBitmap && "Bitmap not found");
+    assert((pAPIBitmap || resourceLocation != EResourceLocation::kNotFound) && "Bitmap not found");
+    if (!pAPIBitmap)
+      return IBitmap();
 
     // Scale or retain if needed (N.B. - scaling retains in the cache)
     if (pAPIBitmap->GetScale() != targetScale)
@@ -2226,9 +2228,8 @@ IBitmap IGraphics::LoadBitmap(const char *name, const void *pData, int dataSize,
       pAPIBitmap= loadedBitmap.get();
     }
 
-    // Protection from searching for non-existent bitmaps (e.g. typos in config.h or .rc)
-    // Also protects from invalid bitmap data.
-    assert(pAPIBitmap && "Bitmap not found");
+    if (!pAPIBitmap)
+      return IBitmap();
 
     // Scale or retain if needed (N.B. - scaling retains in the cache)
     if (pAPIBitmap->GetScale() != targetScale)
@@ -2524,6 +2525,18 @@ void IGraphics::ApplyLayerDropShadow(ILayerPtr& layer, const IShadow& shadow)
       
     for (int i = 0; i < height; i++, in += inStride)
     {
+      // When the two edge regions overlap there is no full-width kernel.
+      if (width < 2 * kernelSize - 1)
+      {
+        for (int j = 0; j < width; ++j)
+        {
+          uint32_t accum = 0;
+          for (int k = std::max(0, j - kernelSize + 1); k < std::min(width, j + kernelSize); ++k)
+            accum += in[k * 4] * kernel[std::abs(j - k)];
+          out[j * outStride + (i * 4)] = static_cast<uint8_t>(accum / norm);
+        }
+        continue;
+      }
       for (int j = 0; j < kernelSize - 1; j++)
       {
         uint32_t accum = in[j * 4] * kernel[0];
