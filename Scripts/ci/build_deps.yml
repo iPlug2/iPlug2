@@ -60,12 +60,19 @@ jobs:
 
   - bash: |
       cd ./Dependencies/IGraphics
+      git -C ../Build/src/skia apply "$PWD/../../Scripts/skia-m158-win-vulkan.patch" || exit 1
       ./build-skia-win.sh $(buildConfiguration) $(buildPlatform)
     displayName: Build SKIA
 
   - bash: |
+      set -e
       cd ./Dependencies/Build
+      # The common packaging step discards src/gpu. Graphite uses Skia's VMA factory.
+      headers=(src/gpu/GpuTypesPriv.h src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h)
+      tar -cf graphite-headers.tar -C src/skia "${headers[@]}"
       ./../IGraphics/package-deps-src.sh
+      tar -xf graphite-headers.tar -C src/skia
+      rm graphite-headers.tar
     displayName: slim SKIA src
 
   - task: PublishPipelineArtifact@1

@@ -12,7 +12,7 @@ Please use the script `download-prebuilt-libs.sh` to get the correct version of 
 oli@mbp ~/Dev/iPlug2/Dependencies$ ./download-prebuilt-libs.sh
 ```
 
-You can add the argument "ios" to get the ios package.
+You can add the argument "ios" to get the ios package. On Linux the script fetches Skia headers and static libs for the machine's architecture into `Build/linux` (pass "linux-x64" or "linux-arm64" to pick one). See [BuildingSkiaGraphite.md](../Documentation/BuildingSkiaGraphite.md#linux).
 
 
 ## Faust
