@@ -1,15 +1,16 @@
 name: Linux Skia Deps
 
-# Builds the prebuilt Linux Skia archive (IPLUG2_DEPS_LINUX.zip) that
-# Dependencies/download-prebuilt-libs.sh installs into Dependencies/Build/linux.
+# Builds the prebuilt Linux Skia archives (IPLUG2_DEPS_LINUX_X64.zip and
+# IPLUG2_DEPS_LINUX_ARM64.zip) that Dependencies/download-prebuilt-libs.sh installs
+# into Dependencies/Build/linux.
 # It is built on Ubuntu 22.04 so the static libraries link on that and newer distributions.
-# Run it manually with "upload" checked to attach the archive to the deps-skia-m158 release.
+# Run it manually with "upload" checked to attach the archives to the deps-skia-m158 release.
 
 on:
   workflow_dispatch:
     inputs:
       upload:
-        description: 'Attach IPLUG2_DEPS_LINUX.zip to the deps-skia-m158 release (replaces the existing asset)'
+        description: 'Attach IPLUG2_DEPS_LINUX_X64.zip and IPLUG2_DEPS_LINUX_ARM64.zip to the deps-skia-m158 release (replaces existing assets)'
         type: boolean
         default: false
   pull_request:
@@ -23,7 +24,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Never cancel a manual run, which may be uploading to the release
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -33,8 +35,16 @@ env:
 
 jobs:
   build:
-    name: Build Skia (Ubuntu 22.04)
-    runs-on: ubuntu-22.04
+    name: Build Skia (Ubuntu 22.04, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: X64
+            runner: ubuntu-22.04
+          - arch: ARM64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     steps:
       - name: Checkout
@@ -45,7 +55,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             git python3 ninja-build pkg-config zip \
-            libfontconfig-dev libexpat1-dev libfreetype-dev
+            libfontconfig-dev libexpat1-dev libfreetype-dev libgl-dev
 
       - name: Build Skia
         env:
@@ -54,22 +64,33 @@ jobs:
         run: SKIA_JOBS=$(nproc) Dependencies/IGraphics/build-skia-linux.sh
 
       - name: Package
-        run: Dependencies/IGraphics/package-skia-linux.sh IPLUG2_DEPS_LINUX.zip
+        run: Dependencies/IGraphics/package-skia-linux.sh IPLUG2_DEPS_LINUX_${{ matrix.arch }}.zip
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IPLUG2_DEPS_LINUX
-          path: IPLUG2_DEPS_LINUX.zip
+          name: IPLUG2_DEPS_LINUX_${{ matrix.arch }}
+          path: IPLUG2_DEPS_LINUX_${{ matrix.arch }}.zip
           compression-level: 0
           retention-days: 14
 
   # Install the archive with download-prebuilt-libs.sh, as users do, then build
   # IPlugEffect with available renderers and run the Vulkan test when present.
   verify:
-    name: Verify Archive (Ubuntu 22.04)
+    name: Verify Archive (${{ matrix.runner }})
     needs: build
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: X64
+            runner: ubuntu-22.04
+          - arch: ARM64
+            runner: ubuntu-22.04-arm
+          # A newer distribution and GCC must also link the 22.04 archive
+          - arch: X64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -105,12 +126,13 @@ jobs:
       - name: Download Artifact
         uses: actions/download-artifact@v4
         with:
-          name: IPLUG2_DEPS_LINUX
+          name: IPLUG2_DEPS_LINUX_${{ matrix.arch }}
           path: artifact
 
       - name: Install Archive
         working-directory: Dependencies
         run: IPLUG2_DEPS_URL="file://$GITHUB_WORKSPACE/artifact" ./download-prebuilt-libs.sh linux
+          test -f Build/linux/lib/libskia.a
 
       - name: Cache SDKs
         id: cache-sdks
@@ -150,7 +172,14 @@ jobs:
             cmake -S Examples/IPlugEffect -B "build/skia-$renderer" -G Ninja -DCMAKE_BUILD_TYPE=Release \
               -DIGRAPHICS_BACKEND=SKIA -DIGRAPHICS_RENDERER=$renderer \
               -DIPLUG2_DISABLE_DEPRECATION_WARNINGS=ON -DIPLUG_DEPLOY_PLUGINS=OFF
-            cmake --build "build/skia-$renderer" --target IPlugEffect-app IPlugEffect-clap
+            cmake --build "build/skia-$renderer" --target IPlugEffect-app IPlugEffect-vst3 IPlugEffect-clap
+          done
+
+      - name: Check the binaries have no unresolved symbols
+        run: |
+          for f in $(find build \( -name 'IPlugEffect*.so' -o -name IPlugEffect \) -type f); do
+            echo "$f"
+            if ldd -r "$f" | grep -E 'undefined symbol|not found'; then exit 1; fi
           done
 
       - name: Graphite Vulkan Smoke Test (lavapipe)
@@ -160,13 +189,13 @@ jobs:
           c++ -std=c++20 -fno-char8_t -O1 -DOS_LINUX -I$SKIA/src/skia -IIGraphics/Platforms \
             Tests/SkiaVulkanLinux.cpp -o build/skia-vulkan-test \
             $SKIA/lib/libskia.a -lX11 -lfontconfig -lexpat -lfreetype -lpthread -ldl
-          VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
-          VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+          ICD=/usr/share/vulkan/icd.d/lvp_icd.$(uname -m).json
+          VK_DRIVER_FILES=$ICD VK_ICD_FILENAMES=$ICD \
             xvfb-run -a -s "-screen 0 1280x720x24" ./build/skia-vulkan-test
 
   upload:
     name: Upload Release Asset
-    if: github.event_name == 'workflow_dispatch' && inputs.upload
+    if: github.event_name == 'workflow_dispatch' && inputs.upload && github.ref == 'refs/heads/master'
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -175,9 +204,10 @@ jobs:
       - name: Download Artifact
         uses: actions/download-artifact@v4
         with:
-          name: IPLUG2_DEPS_LINUX
+          pattern: IPLUG2_DEPS_LINUX_*
+          merge-multiple: true
 
-      - name: Upload Release Asset
+      - name: Upload Release Assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$RELEASE_TAG" IPLUG2_DEPS_LINUX.zip --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$RELEASE_TAG" IPLUG2_DEPS_LINUX_X64.zip IPLUG2_DEPS_LINUX_ARM64.zip --clobber --repo "$GITHUB_REPOSITORY"

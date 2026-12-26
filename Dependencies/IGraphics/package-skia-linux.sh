@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Package a Skia installation made by build-skia-linux.sh as IPLUG2_DEPS_LINUX.zip,
-# the archive that download-prebuilt-libs.sh unpacks into Dependencies/Build/linux.
+# Package a Skia installation made by build-skia-linux.sh as an archive that
+# download-prebuilt-libs.sh unpacks into Dependencies/Build/linux. The archive's
+# top folder is named after the zip, e.g. IPLUG2_DEPS_LINUX_X64.zip holds IPLUG2_DEPS_LINUX_X64/linux.
 # Only the static libraries and headers are kept. The Skia source tree is several GB.
 # Usage: package-skia-linux.sh [output.zip]   (IPLUG_SKIA_LINUX_DIR selects the installation)
 root="$(cd "$(dirname "$0")/.." && pwd)"
 install_dir="${IPLUG_SKIA_LINUX_DIR:-$root/Build/linux}"
 src="$install_dir/src/skia"
-zip_path="$(realpath -m "${1:-IPLUG2_DEPS_LINUX.zip}")"
+case "$(uname -m)" in
+  aarch64|arm64) default_zip=IPLUG2_DEPS_LINUX_ARM64.zip ;;
+  *) default_zip=IPLUG2_DEPS_LINUX_X64.zip ;;
+esac
+zip_path="$(realpath -m "${1:-$default_zip}")"
+zip_name="$(basename "$zip_path" .zip)"
 libs=(skia svg skparagraph skshaper skunicode_core skunicode_icu)
 
 command -v zip >/dev/null || { echo "Missing tool: zip" >&2; exit 1; }
@@ -23,7 +29,7 @@ done
 
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT
-dest="$staging/IPLUG2_DEPS_LINUX/linux"
+dest="$staging/$zip_name/linux"
 mkdir -p "$dest/lib" "$dest/src/skia"
 for lib in "${libs[@]}"; do
   cp "$install_dir/lib/lib${lib}.a" "$dest/lib/"
@@ -38,5 +44,5 @@ git -C "$src" rev-parse HEAD > "$dest/src/skia/REVISION"
 
 mkdir -p "$(dirname "$zip_path")"
 rm -f "$zip_path"
-(cd "$staging" && zip -qr -9 "$zip_path" IPLUG2_DEPS_LINUX)
+(cd "$staging" && zip -qr -9 "$zip_path" "$zip_name")
 echo "Wrote $zip_path ($(du -h "$zip_path" | cut -f1))"

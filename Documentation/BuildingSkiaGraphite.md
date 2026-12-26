@@ -23,13 +23,13 @@ The build script enables both Ganesh and Graphite. Keep the matching source tree
 
 ## Linux
 
-Once the Linux archive is published on the `deps-skia-m158` release, install it into `Dependencies/Build/linux`:
+Once the Linux archives are published on the `deps-skia-m158` release, install the one for your machine (x86_64 or arm64) into `Dependencies/Build/linux`:
 
 ```bash
 cd Dependencies && ./download-prebuilt-libs.sh
 ```
 
-The archive contains only the static libraries and headers. The `Linux Skia Deps` GitHub workflow (`.github/workflows/linux-skia-deps.yml`) builds it with the steps below, then tests it and, when run manually with `upload` checked, attaches it to the `deps-skia-m158` release. To package your own build, run `Dependencies/IGraphics/package-skia-linux.sh`.
+Pass `linux-x64` or `linux-arm64` to pick an architecture. This replaces anything already in `Dependencies/Build/linux`, including a Skia built from source there. Each archive (`IPLUG2_DEPS_LINUX_X64.zip`, `IPLUG2_DEPS_LINUX_ARM64.zip`) contains only the static libraries and headers. They are built on Ubuntu 22.04 with its default GCC, so they need glibc 2.35 and libstdc++ 11 or newer, plus the system Fontconfig, Expat and FreeType. The `Linux Skia Deps` GitHub workflow (`.github/workflows/linux-skia-deps.yml`) builds them with the steps below, tests them on Ubuntu 22.04 (x64 and arm64) and 24.04 and, when run manually from master with `upload` checked, attaches them to the `deps-skia-m158` release. To package your own build, run `Dependencies/IGraphics/package-skia-linux.sh`.
 
 ### Build from source
 
