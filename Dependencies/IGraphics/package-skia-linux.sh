@@ -21,7 +21,7 @@ command -v zip >/dev/null || { echo "Missing tool: zip" >&2; exit 1; }
 for lib in "${libs[@]}"; do
   [[ -f "$install_dir/lib/lib${lib}.a" ]] || { echo "Missing $install_dir/lib/lib${lib}.a" >&2; exit 1; }
 done
-# IGRAPHICS_VULKAN needs this private header (see Documentation/SkiaGraphiteLinux.md).
+# IGRAPHICS_VULKAN needs this private header (see Documentation/BuildingSkiaGraphite.md).
 [[ -f "$src/src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h" ]] || {
   echo "Skia at $src was not built with Graphite and Vulkan" >&2
   exit 1

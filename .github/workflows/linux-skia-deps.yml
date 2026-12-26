@@ -131,7 +131,8 @@ jobs:
 
       - name: Install Archive
         working-directory: Dependencies
-        run: IPLUG2_DEPS_URL="file://$GITHUB_WORKSPACE/artifact" ./download-prebuilt-libs.sh linux
+        run: |
+          IPLUG2_DEPS_URL="file://$GITHUB_WORKSPACE/artifact" ./download-prebuilt-libs.sh linux
           test -f Build/linux/lib/libskia.a
 
       - name: Cache SDKs
