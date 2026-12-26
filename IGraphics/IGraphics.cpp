@@ -282,8 +282,18 @@ void IGraphics::SetControlValueAfterTextEdit(const char* str)
 
   if (pParam)
   {
-    const double v = pParam->StringToValue(str);
-    mInTextEntry->SetValueFromUserInput(pParam->ToNormalized(v), mTextEntryValIdx);
+    // a decimal comma counts as a point (pasted text does not pass the key filters), and text without a number changes nothing
+    std::string text(str);
+    std::replace(text.begin(), text.end(), ',', '.');
+    double v = 0.;
+    bool valid = pParam->NDisplayTexts() && pParam->MapDisplayText(str, &v);
+    if (!valid && text.find_first_of("0123456789") != std::string::npos)
+    {
+      v = pParam->StringToValue(text.c_str());
+      valid = true;
+    }
+    if (valid)
+      mInTextEntry->SetValueFromUserInput(pParam->ToNormalized(v), mTextEntryValIdx);
   }
   else
   {
