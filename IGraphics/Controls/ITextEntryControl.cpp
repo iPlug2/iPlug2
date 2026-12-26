@@ -297,6 +297,8 @@ bool ITextEntryControl::OnKeyDown(float x, float y, const IKeyPress& key)
               break;
             if (key.VK >= kVK_NUMPAD0 && key.VK <= kVK_NUMPAD9)
               break;
+            if (stbKey == ',') // decimal comma
+              stbKey = '.';
             if (stbKey == '+' || stbKey == '-' || stbKey == '.')
               break;
             stbKey = 0;
