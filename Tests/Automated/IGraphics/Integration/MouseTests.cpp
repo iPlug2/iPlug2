@@ -1047,3 +1047,74 @@ TEST_CASE("GetParamIdxForPTAutomation: reports the parameter of the control at a
   REQUIRE(f.mUI->GetParamIdxForPTAutomation(50, 50) == kNoParameter);
   REQUIRE(f.mUI->GetParamIdxForPTAutomation(390, 290) == kNoParameter);
 }
+
+#if !defined(NDEBUG) || defined(IPLUG_LIVE_EDIT)
+TEST_CASE("Live edit snaps moves and resizes against off-grid controls", "[integration][mouse][liveedit]")
+{
+  TestEditorDelegate delegate(1, 400, 300);
+  auto* pUI = delegate.OpenUI();
+  pUI->AttachPanelBackground(COLOR_GRAY);
+  auto* pMoving = pUI->AttachControl(new ProbeControl(IRECT(20, 20, 60, 60)));
+  auto* pReference = pUI->AttachControl(new ProbeControl(IRECT(153.5f, 83, 213.5f, 163)));
+  pUI->EnableLiveEdit(true);
+
+  SECTION("A trailing edge can meet a leading edge while the other axis uses the grid")
+  {
+    auto hasGuide = [&]() {
+      pUI->ClearRecorded();
+      pUI->RenderFrame();
+      for (auto& op : pUI->mDrawOps)
+        if (op.mBounds == IRECT(153.5f, 0, 153.5f, 300) && op.mColor == COLOR_YELLOW)
+          return true;
+      return false;
+    };
+
+    pUI->MouseDown(30, 30);
+    pUI->MouseDragTo(121, 34);
+    REQUIRE(hasGuide());
+    pUI->MouseUp(121, 34);
+    REQUIRE_FALSE(hasGuide());
+    REQUIRE(pMoving->GetRECT() == IRECT(113.5f, 20, 153.5f, 60));
+  }
+
+  SECTION("Centers align even when the controls have different sizes")
+  {
+    pUI->Drag(30, 30, 175, 111);
+    REQUIRE(pMoving->GetRECT() == IRECT(163.5f, 103, 203.5f, 143));
+  }
+
+  SECTION("Only the moving edges snap during resize")
+  {
+    pUI->Drag(58, 58, 150, 158);
+    REQUIRE(pMoving->GetRECT() == IRECT(20, 20, 153.5f, 163));
+    pUI->Drag(151, 161, 21, 21);
+    REQUIRE(pMoving->GetRECT() == IRECT(20, 20, 30, 30));
+  }
+
+  SECTION("Hidden controls are ignored")
+  {
+    pReference->Hide(true);
+    pUI->Drag(30, 30, 121, 94);
+    REQUIRE(pMoving->GetRECT() == IRECT(110, 80, 150, 120));
+  }
+
+  SECTION("The background and control menus share independent snap settings")
+  {
+    const IMouseMod right(false, true);
+    pUI->mPopupMenuChoice = 3; // edges
+    pUI->Click(320, 220, right);
+    pUI->Drag(30, 30, 121, 94);
+    REQUIRE(pMoving->GetRECT() == IRECT(110, 80, 150, 120));
+
+    pUI->mPopupMenuChoice = 2; // grid
+    pUI->Click(120, 90, right);
+    pUI->Drag(120, 90, 175, 37);
+    REQUIRE(pMoving->GetRECT() == IRECT(163.5f, 27, 203.5f, 67));
+
+    pUI->mPopupMenuChoice = 4; // centers
+    pUI->Click(320, 220, right);
+    pUI->Drag(170, 35, 172, 36);
+    REQUIRE(pMoving->GetRECT() == IRECT(165.5f, 28, 205.5f, 68));
+  }
+}
+#endif

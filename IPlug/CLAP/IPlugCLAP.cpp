@@ -417,6 +417,10 @@ clap_process_status IPlugCLAP::process(const clap_process* pProcess) noexcept
   }
   
   // Local tail handling
+  // Held notes can keep sounding indefinitely without audio input.
+  if (IsInstrument())
+    return CLAP_PROCESS_CONTINUE;
+
   if (mHostHasTail)
     return CLAP_PROCESS_TAIL;
   

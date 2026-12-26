@@ -121,6 +121,16 @@ function(iplug_configure_reaperext target project_name)
     target_compile_definitions(${target} PRIVATE OBJC_PREFIX=v${project_name}_reaperext)
 
     iplug_apply_objc_prefix_header(${target})
+
+    # IGraphicsNanoVG_src.m requires ARC. It is compiled in this target when the
+    # target links iPlug2::IGraphics::NanoVG::Metal, so that its Objective-C
+    # classes get this target's prefix (see IGraphics.cmake).
+    if(DEFINED IGRAPHICS_NANOVG_METAL_SRC)
+      set_source_files_properties(${IGRAPHICS_NANOVG_METAL_SRC}
+        TARGET_DIRECTORY ${target}
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+      )
+    endif()
   endif()
 
   if(WIN32)

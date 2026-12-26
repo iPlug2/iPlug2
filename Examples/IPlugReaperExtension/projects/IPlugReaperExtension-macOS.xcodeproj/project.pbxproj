@@ -12,7 +12,7 @@
 		4F56E32A227FA3C400F3E839 /* IPlugTimer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F56E328227FA3C400F3E839 /* IPlugTimer.cpp */; };
 		4F7D28BD2AF2913A0033871E /* roboto.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F7D28BB2AF2913A0033871E /* roboto.cpp */; };
 		4FBA83B120ECB19100423B90 /* IPlugReaperExtension.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4FBA837B20ECAE7B00423B90 /* IPlugReaperExtension.cpp */; };
-		4FBA83B420ECB63400423B90 /* swell-modstub.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FBA83A720ECAED000423B90 /* swell-modstub.mm */; };
+		4FBA83B420ECB63400423B90 /* swell-modstub.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FBA83A720ECAED000423B90 /* swell-modstub.mm */; settings = {COMPILER_FLAGS = "-w"; }; };
 		4FBB8C7421EA55BD00C1EF1B /* IGraphicsMac.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB8C3221EA55BD00C1EF1B /* IGraphicsMac.mm */; };
 		4FBB8C7521EA55BD00C1EF1B /* IGraphicsMac_view.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB8C3421EA55BD00C1EF1B /* IGraphicsMac_view.mm */; };
 		4FBB8C7A21EA55BD00C1EF1B /* IGraphicsEditorDelegate.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB8C3D21EA55BD00C1EF1B /* IGraphicsEditorDelegate.cpp */; };

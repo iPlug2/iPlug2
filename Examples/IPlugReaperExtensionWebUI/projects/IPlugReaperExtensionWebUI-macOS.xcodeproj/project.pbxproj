@@ -9,7 +9,7 @@
 /* Begin PBXBuildFile section */
 		4F56E32A227FA3C400F3E839 /* IPlugTimer.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4F56E328227FA3C400F3E839 /* IPlugTimer.cpp */; };
 		4FBA83B120ECB19100423B90 /* IPlugReaperExtensionWebUI.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4FBA837B20ECAE7B00423B90 /* IPlugReaperExtensionWebUI.cpp */; };
-		4FBA83B420ECB63400423B90 /* swell-modstub.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FBA83A720ECAED000423B90 /* swell-modstub.mm */; };
+		4FBA83B420ECB63400423B90 /* swell-modstub.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FBA83A720ECAED000423B90 /* swell-modstub.mm */; settings = {COMPILER_FLAGS = "-w"; }; };
 		4FBB8C8621EA56C600C1EF1B /* IPlugPaths.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB8C8121EA56C600C1EF1B /* IPlugPaths.mm */; };
 		4FBB8C8721EA56C600C1EF1B /* IPlugParameter.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB8C8221EA56C600C1EF1B /* IPlugParameter.cpp */; };
 		4FBB8C8821EA56C600C1EF1B /* IPlugPaths.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB8C8421EA56C600C1EF1B /* IPlugPaths.cpp */; };

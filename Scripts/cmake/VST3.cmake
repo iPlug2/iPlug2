@@ -95,6 +95,7 @@ if(NOT TARGET iPlug2::VST3)
   endforeach()
 
   set(IPLUG2_VST3_SUPPORTED TRUE CACHE INTERNAL "VST3 SDK available")
+  set(IPLUG2_VST3_SDK_SRC ${VST3_SDK_SRC} CACHE INTERNAL "VST3 SDK source files")
   add_library(iPlug2::VST3 INTERFACE IMPORTED)
 
   target_sources(iPlug2::VST3 INTERFACE
@@ -137,6 +138,12 @@ endif()
 # Configuration function for VST3 targets
 function(iplug_configure_vst3 target project_name)
   target_link_libraries(${target} PUBLIC iPlug2::VST3)
+
+  # Silence warnings in third-party VST3 SDK sources
+  set_source_files_properties(${IPLUG2_VST3_SDK_SRC}
+    TARGET_DIRECTORY ${target}
+    PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/w,-w>"
+  )
 
   if(WIN32)
     # Determine architecture for VST3 bundle path
